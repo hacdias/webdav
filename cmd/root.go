@@ -145,7 +145,8 @@ func getListener(cfg *lib.Config) (net.Listener, error) {
 		address = cfg.Address[5:]
 		network = "unix"
 	} else {
-		address = net.JoinHostPort(cfg.Address, strconv.Itoa(cfg.Port))
+		// Accept both "::1" and "[::1]", the form that worked before JoinHostPort.
+		address = net.JoinHostPort(strings.Trim(cfg.Address, "[]"), strconv.Itoa(cfg.Port))
 		network = "tcp"
 	}
 
