@@ -86,6 +86,35 @@ func TestServerDefaults(t *testing.T) {
 	require.ErrorContains(t, client.Write("/foo.txt", []byte("hello world 2"), 0666), "403")
 }
 
+func TestServerConditionalGet(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{
+		"foo.txt": []byte("foo"),
+	})
+	srv := makeTestServer(t, "directory: "+dir)
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/foo.txt")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	lastModified := resp.Header.Get("Last-Modified")
+	require.NotEmpty(t, lastModified)
+	require.NoError(t, resp.Body.Close())
+
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/foo.txt", nil)
+	require.NoError(t, err)
+	req.Header.Set("If-Modified-Since", lastModified)
+	resp, err = http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	require.Equal(t, http.StatusNotModified, resp.StatusCode)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Empty(t, body)
+}
+
 func TestServerCORSPrivateNetwork(t *testing.T) {
 	t.Parallel()
 
