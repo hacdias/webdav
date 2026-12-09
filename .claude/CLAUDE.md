@@ -2,6 +2,10 @@
 
 Guidance for Claude when working in this repository (`hacdias/webdav`).
 
+## Conventions
+
+- American English in code, config keys and docs: `behavior`, `color`, `authorize`.
+
 ## Handling security advisories
 
 Advisory state lives on GitHub and is driven with the `gh` CLI: `triage → draft → published`, plus `closed`. Reports are routed as per [SECURITY.md](../SECURITY.md); only `5.x` is supported.
