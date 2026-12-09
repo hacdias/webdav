@@ -17,10 +17,16 @@ func init() {
 }
 
 var bcryptCmd = &cobra.Command{
-	Use:   "bcrypt [password]",
+	Use:   "bcrypt",
 	Short: "Generate a bcrypt encrypted password",
-	Long:  "Generate a bcrypt encrypted password. Without an argument, the password is read from the first line of standard input, which keeps it out of the shell history.",
-	Args:  cobra.MaximumNArgs(1),
+	Long:  "Generate a bcrypt encrypted password. The password is read from the first line of standard input, which keeps it out of the shell history.",
+	// Not [cobra.NoArgs], which echoes the password back in its error.
+	Args: func(cmd *cobra.Command, args []string) error {
+		if len(args) > 0 {
+			return errors.New("the password is read from standard input, not from arguments")
+		}
+		return nil
+	},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cost, err := cmd.Flags().GetInt("cost")
 		if err != nil {
@@ -32,18 +38,13 @@ var bcryptCmd = &cobra.Command{
 			return fmt.Errorf("given cost cannot be under minimum cost of %d", bcrypt.MinCost)
 		}
 
-		var pwd string
-		if len(args) == 1 {
-			pwd = args[0]
-		} else {
-			scanner := bufio.NewScanner(cmd.InOrStdin())
-			scanner.Scan()
-			if err := scanner.Err(); err != nil {
-				return err
-			}
-			pwd = scanner.Text()
+		scanner := bufio.NewScanner(cmd.InOrStdin())
+		scanner.Scan()
+		if err := scanner.Err(); err != nil {
+			return err
 		}
 
+		pwd := scanner.Text()
 		if pwd == "" {
 			return errors.New("password must not be empty")
 		}

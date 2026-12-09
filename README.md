@@ -238,8 +238,8 @@ users:
     password: admin
 
   # Example 'john' user with bcrypt encrypted password, with custom directory.
-  # Tip: you can generate a bcrypt-encrypted password by using the 'webdav bcrypt'
-  # command lint utility, or htpasswd on Linux.
+  # Tip: you can generate a bcrypt-encrypted password with 'webdav bcrypt', which
+  # reads the password from standard input, or htpasswd on Linux.
   - username: john
     password: "{bcrypt}$2y$10$zEP6oofmXFeHaeMfBNLnP.DO8m.H.Mwhd24/TOX2MWLxAExXi4qgi"
     directory: /data/john
