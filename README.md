@@ -164,8 +164,8 @@ rules_behavior: append
 log:
   # Logging format ('console', 'json'). Default is 'console'.
   format: console
-  # Enable or disable colors. Default is 'true'. Only applied if format is 'console'.
-  colors: true
+  # Enable or disable colors. Default is 'false'. Only applied if format is 'console'.
+  colors: false
   # Logging outputs. You can have more than one output. Default is only 'stderr'.
   outputs:
     - stderr

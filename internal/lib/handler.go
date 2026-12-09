@@ -188,7 +188,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Log successful authorization
-		lZap.Info("user authorized", zap.String("username", username))
+		lZap.Debug("user authorized", zap.String("username", username))
 	}
 
 	// Convert the HTTP request into an internal request type
