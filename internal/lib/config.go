@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/go-viper/mapstructure/v2"
@@ -133,6 +134,26 @@ func ParseConfig(filename string, flags *pflag.FlagSet) (*Config, error) {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
 
+	// Users are only read from environment variables below, for some fields of users
+	// the config file defines, so refuse the rest rather than ignoring them.
+	for _, env := range os.Environ() {
+		name, value, _ := strings.Cut(env, "=")
+		rest, ok := strings.CutPrefix(strings.ToUpper(name), "WD_USERS_")
+		if !ok || value == "" {
+			continue
+		}
+
+		index, field, _ := strings.Cut(rest, "_")
+		if n, err := strconv.Atoi(index); err != nil || n < 0 || n >= len(cfg.Users) {
+			return nil, fmt.Errorf("invalid config: %s: the config file defines no such user", name)
+		}
+
+		switch field {
+		case "USERNAME", "PASSWORD", "RULES":
+			return nil, fmt.Errorf("invalid config: %s: %s cannot be set via environment variables", name, strings.ToLower(field))
+		}
+	}
+
 	// Cascade user settings
 	for i := range cfg.Users {
 		userDirectoryKey := fmt.Sprintf("Users.%d.Directory", i)
@@ -172,10 +193,6 @@ func ParseConfig(filename string, flags *pflag.FlagSet) (*Config, error) {
 		}
 
 		userRulesKey := fmt.Sprintf("Users.%d.Rules", i)
-		if os.Getenv(envKey(userRulesKey)) != "" {
-			return nil, fmt.Errorf("invalid config: user %q: rules cannot be set via environment variables", cfg.Users[i].Username)
-		}
-
 		if isExplicitlySet(v, flags, userRulesKey) {
 			switch cfg.Users[i].RulesBehavior {
 			case RulesOverwrite:

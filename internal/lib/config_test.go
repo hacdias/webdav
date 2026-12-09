@@ -440,6 +440,17 @@ users:
     password: bar`, ".yml", "rules cannot be set via environment variables")
 }
 
+func TestConfigUserEnvUnapplied(t *testing.T) {
+	config := "directory: /\nusers:\n  - username: alice\n    password: old\n"
+
+	for _, name := range []string{"WD_USERS_0_PASSWORD", "WD_USERS_0_USERNAME", "WD_USERS_1_DIRECTORY", "WD_USERS_X_PERMISSIONS"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "new")
+			writeAndParseConfigWithError(t, config, ".yml", name)
+		})
+	}
+}
+
 func TestConfigUserEnvPermissionsNone(t *testing.T) {
 	t.Setenv("WD_USERS_0_PERMISSIONS", "none")
 
