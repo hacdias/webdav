@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
 	"golang.org/x/net/webdav"
 )
 
@@ -36,6 +37,12 @@ func (e partialUpdateError) Error() string {
 
 func newPartialUpdateError(status int, message string) error {
 	return partialUpdateError{status: status, err: errors.New(message)}
+}
+
+// writeFileError answers status without err, which can name paths on the server.
+func writeFileError(w http.ResponseWriter, err error, status int) {
+	zap.L().Debug("partial update failed", zap.Error(err))
+	http.Error(w, http.StatusText(status), status)
 }
 
 func writePartialUpdateError(w http.ResponseWriter, err error, fallbackStatus int) {
@@ -100,7 +107,7 @@ func (u *handlerUser) handlePartialUpdate(w http.ResponseWriter, r *http.Request
 	fi, statErr := u.fs.Stat(ctx, reqPath)
 	exists := statErr == nil
 	if statErr != nil && !os.IsNotExist(statErr) {
-		http.Error(w, statErr.Error(), http.StatusMethodNotAllowed)
+		writeFileError(w, statErr, http.StatusMethodNotAllowed)
 		return
 	}
 	if exists && fi.IsDir() {
@@ -156,20 +163,20 @@ func (u *handlerUser) handlePartialUpdate(w http.ResponseWriter, r *http.Request
 	f, err := u.fs.OpenFile(ctx, reqPath, flag, 0666)
 	if err != nil {
 		if os.IsNotExist(err) {
-			http.Error(w, err.Error(), http.StatusConflict)
+			writeFileError(w, err, http.StatusConflict)
 			return
 		}
-		http.Error(w, err.Error(), http.StatusNotFound)
+		writeFileError(w, err, http.StatusNotFound)
 		return
 	}
 	defer func() { _ = f.Close() }()
 
 	if _, err := f.Seek(updateRange.offset, io.SeekStart); err != nil {
-		http.Error(w, err.Error(), http.StatusMethodNotAllowed)
+		writeFileError(w, err, http.StatusMethodNotAllowed)
 		return
 	}
 	if _, err := io.Copy(f, body); err != nil {
-		http.Error(w, err.Error(), http.StatusMethodNotAllowed)
+		writeFileError(w, err, http.StatusMethodNotAllowed)
 		return
 	}
 

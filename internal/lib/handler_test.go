@@ -275,6 +275,22 @@ func TestServerPutContentRangePartialUpdate(t *testing.T) {
 	require.Equal(t, "hello DAVld", string(data))
 }
 
+func TestServerPartialUpdateHidesPaths(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{})
+
+	srv := makeTestServer(t, fmt.Sprintf("directory: %s\npermissions: CRUD", dir))
+	defer srv.Close()
+
+	code, body := doRequest(t, "PATCH", srv.URL+"/missing/file", "", "", map[string]string{
+		"Content-Type":   "application/x-sabredav-partialupdate",
+		"X-Update-Range": "append",
+	}, "x")
+	require.Equal(t, http.StatusConflict, code)
+	require.NotContains(t, body, dir)
+}
+
 func TestServerPartialUpdateErrors(t *testing.T) {
 	t.Parallel()
 
