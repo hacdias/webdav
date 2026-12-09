@@ -26,6 +26,7 @@ type handlerUser struct {
 
 type Handler struct {
 	noPassword  bool
+	noSniff     bool
 	behindProxy bool
 	hsts        string
 	listing     Listing
@@ -45,6 +46,7 @@ func NewHandler(c *Config) (http.Handler, error) {
 
 	h := &Handler{
 		noPassword:  c.NoPassword,
+		noSniff:     c.NoSniff,
 		behindProxy: c.BehindProxy,
 		hsts:        c.HSTS,
 		listing:     c.Listing,
@@ -419,6 +421,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 			if r.Header.Get("Depth") == "" {
 				r.Header.Add("Depth", "1")
+			}
+		} else if typer, ok := info.(webdav.ContentTyper); ok && err == nil && h.noSniff {
+			// Upstream serves files with [http.ServeContent], which sniffs when no type is set.
+			if contentType, err := typer.ContentType(r.Context()); err == nil {
+				w.Header().Set("Content-Type", contentType)
+				w.Header().Set("X-Content-Type-Options", "nosniff")
 			}
 		}
 	}

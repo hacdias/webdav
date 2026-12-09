@@ -1637,6 +1637,30 @@ users:
 	}
 }
 
+func TestServerNoSniffGet(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{"page": []byte("<html><body>hi</body></html>"), "a.css": []byte("a {}")})
+
+	get := func(noSniff bool, name string) http.Header {
+		srv := makeTestServer(t, fmt.Sprintf("directory: %s\nno_sniff: %t", dir, noSniff))
+		defer srv.Close()
+
+		resp, err := http.Get(srv.URL + "/" + name)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		return resp.Header
+	}
+
+	require.Equal(t, "text/html; charset=utf-8", get(false, "page").Get("Content-Type"))
+
+	header := get(true, "page")
+	require.Equal(t, "application/octet-stream", header.Get("Content-Type"))
+	require.Equal(t, "nosniff", header.Get("X-Content-Type-Options"))
+
+	require.Equal(t, "text/css; charset=utf-8", get(true, "a.css").Get("Content-Type"))
+}
+
 func TestServerXMLBodyLimit(t *testing.T) {
 	t.Parallel()
 
