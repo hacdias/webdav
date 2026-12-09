@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -450,12 +451,46 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// RFC 4918 lets the server pick a shorter timeout, so a crashed client's lock expires.
+	if r.Method == "LOCK" {
+		r.Header.Set("Timeout", capLockTimeout(r.Header.Get("Timeout")))
+	}
+
 	// Runs the WebDAV.
 	handler := user.handler
 	if r.Method == "PROPFIND" {
 		handler.FileSystem = propfindFS{FileSystem: handler.FileSystem, infos: map[string]os.FileInfo{}}
 	}
 	handler.ServeHTTP(w, r)
+}
+
+// maxLockTimeout is the longest a lock lasts without a refresh, in seconds.
+const maxLockTimeout = 3600
+
+// capLockTimeout bounds the Timeout header of a LOCK, which upstream turns into a
+// lock that never expires when it is missing or Infinite. The grammar is case
+// insensitive and upstream is not, so the result is spelled canonically. Invalid
+// values are left for upstream to refuse.
+func capLockTimeout(header string) string {
+	const prefix = "Second-"
+
+	first, _, _ := strings.Cut(header, ",")
+	first = strings.TrimSpace(first)
+
+	seconds := uint64(maxLockTimeout)
+	switch {
+	case first == "" || strings.EqualFold(first, "Infinite"):
+	case len(first) > len(prefix) && strings.EqualFold(first[:len(prefix)], prefix):
+		n, err := strconv.ParseUint(first[len(prefix):], 10, 64)
+		if err != nil {
+			return header
+		}
+		seconds = min(n, maxLockTimeout)
+	default:
+		return header
+	}
+
+	return prefix + strconv.FormatUint(seconds, 10)
 }
 
 // getRequestLogger creates a zap.Logger using the request remote ip.
