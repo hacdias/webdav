@@ -78,6 +78,10 @@ Supported `X-Update-Range` values are:
 
 For clients that use it, the server also supports partial `PUT` requests with `Content-Range`, for example `Content-Range: bytes 6-8/*`. This is an extra compatibility path and should be treated as a client/server agreement.
 
+### Listing depth
+
+A `PROPFIND` on a collection with `Depth: infinity`, or without a `Depth` header, which RFC 4918 treats the same, is refused with `403 Forbidden`, as it would walk the whole tree. Clients list collections with `Depth: 1`.
+
 ## Configuration
 
 The configuration can be provided as a YAML, JSON or TOML file. Below is an example of a YAML configuration file with 

@@ -1590,6 +1590,28 @@ users:
 	}
 }
 
+func TestServerPropfindFiniteDepth(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{"sub/file.txt": []byte("file")})
+
+	srv := makeTestServer(t, "directory: "+dir)
+	defer srv.Close()
+
+	for _, headers := range []map[string]string{nil, {"Depth": "infinity"}, {"Depth": "INFINITY"}} {
+		code, body := doRequest(t, "PROPFIND", srv.URL+"/sub", "", "", headers, "")
+		require.Equal(t, http.StatusForbidden, code, headers)
+		require.Contains(t, body, "<D:propfind-finite-depth/>")
+	}
+
+	// A file has nothing below it, and finite depths list as before.
+	code, _ := doRequest(t, "PROPFIND", srv.URL+"/sub/file.txt", "", "", nil, "")
+	require.Equal(t, http.StatusMultiStatus, code)
+
+	code, _ = doRequest(t, "PROPFIND", srv.URL+"/sub", "", "", map[string]string{"Depth": "1"}, "")
+	require.Equal(t, http.StatusMultiStatus, code)
+}
+
 // TestServerRulesCollectionGrantedByEnclosingRule guards the other direction: a
 // rule naming a collection must not lose access an enclosing rule grants.
 func TestServerRulesCollectionGrantedByEnclosingRule(t *testing.T) {
@@ -1637,7 +1659,7 @@ rules:
 	require.Equal(t, http.StatusForbidden, code)
 
 	// Enumerating the parent must not report the denied descendant.
-	code, body := doRequest(t, "PROPFIND", srv.URL+"/secret", "", "", map[string]string{"Depth": "infinity"}, "")
+	code, body := doRequest(t, "PROPFIND", srv.URL+"/secret", "", "", map[string]string{"Depth": "1"}, "")
 	require.Equal(t, http.StatusMultiStatus, code)
 	require.NotContains(t, body, "flag.txt")
 	require.Contains(t, body, "public-note.txt")
