@@ -87,7 +87,7 @@ func ParseConfig(filename string, flags *pflag.FlagSet) (*Config, error) {
 	v.SetDefault("Prefix", DefaultPrefix)
 
 	// Other defaults
-	v.SetDefault("Rules_Behavior", RulesOverwrite)
+	v.SetDefault("Rules_Behavior", RulesAppend)
 	v.SetDefault("Directory", ".")
 	v.SetDefault("Permissions", "R")
 	v.SetDefault("Debug", false)

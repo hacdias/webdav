@@ -145,7 +145,8 @@ users:
     password: basic
     directory: /basic
     permissions: R
-    rules: []`
+    rules: []
+    rules_behavior: overwrite`
 
 		cfg := writeAndParseConfig(t, content, ".yml")
 		require.NoError(t, cfg.Validate())
@@ -173,7 +174,8 @@ users:
 			"password": "basic",
 			"directory": "/basic",
 			"permissions": "R",
-			"rules": []
+			"rules": [],
+			"rules_behavior": "overwrite"
 		}
 	]
 }`
@@ -203,6 +205,7 @@ password = "basic"
 directory = "/basic"
 permissions = "R"
 rules = []
+rules_behavior = "overwrite"
 `
 
 		cfg := writeAndParseConfig(t, content, ".toml")
@@ -594,12 +597,13 @@ rules:
 		}
 	})
 
-	t.Run("Rules Behavior (Default: Overwrite)", func(t *testing.T) {
+	t.Run("Rules Behavior (Overwrite)", func(t *testing.T) {
 		content := `
 directory: /
 rules:
   - regex: '^.+\.js$'
   - path: /public/access/
+rules_behavior: overwrite
 
 users:
   - username: foo
@@ -625,13 +629,12 @@ users:
 		require.EqualValues(t, "/private/access/", cfg.Users[0].Rules[0].Path)
 	})
 
-	t.Run("Rules Behavior (Append)", func(t *testing.T) {
+	t.Run("Rules Behavior (Default: Append)", func(t *testing.T) {
 		content := `
 directory: /
 rules:
   - regex: '^.+\.js$'
   - path: /public/access/
-rules_behavior: append
 
 users:
   - username: foo
