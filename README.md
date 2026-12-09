@@ -49,7 +49,7 @@ The equivalent Docker command to the aforementioned compose file would be as fol
 docker run \
   -p 6065:6065 \
   -v ./config.yml:/etc/webdav/config.yml:ro \
-  -v ./data:/data \
+  -v webdav_data:/data \
   ghcr.io/hacdias/webdav
 ```
 

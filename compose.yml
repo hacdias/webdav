@@ -8,5 +8,8 @@ services:
      - '6065:6065'
     restart: always
     volumes:
-      - ./data:/data
+      - data:/data
       - ./config.yml:/etc/webdav/config.yml:ro
+
+volumes:
+  data:
