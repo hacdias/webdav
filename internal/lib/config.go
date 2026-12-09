@@ -50,10 +50,12 @@ func ParseConfig(filename string, flags *pflag.FlagSet) (*Config, error) {
 
 	// Configure flags bindings
 	if flags != nil {
-		err := v.BindPFlags(flags)
-		if err != nil {
-			return nil, err
-		}
+		flags.VisitAll(func(f *pflag.Flag) {
+			// Not config keys, so unmarshaling would reject them as unknown.
+			if f.Name != "config" && f.Name != "help" {
+				_ = v.BindPFlag(f.Name, f)
+			}
+		})
 	}
 
 	// Configuration file settings
@@ -117,7 +119,7 @@ func ParseConfig(filename string, flags *pflag.FlagSet) (*Config, error) {
 		mapstructure.StringToTimeDurationHookFunc(),
 		mapstructure.StringToSliceHookFunc(","),
 		mapstructure.TextUnmarshallerHookFunc(),
-	)))
+	)), func(dc *mapstructure.DecoderConfig) { dc.ErrorUnused = true })
 	if err != nil {
 		return nil, err
 	}
