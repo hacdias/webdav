@@ -1,8 +1,11 @@
 package lib
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -93,6 +96,61 @@ func TestFlipCase(t *testing.T) {
 	// Nothing to flip.
 	_, ok = flipCase(srv("001"))
 	require.False(t, ok)
+}
+
+// TestCaseInsensitiveFSIgnoresParent covers a directory whose own name the
+// parent resolves in either case, here through a link, while it does not.
+func TestCaseInsensitiveFSIgnoresParent(t *testing.T) {
+	t.Parallel()
+
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "data")
+	require.NoError(t, os.Mkdir(dir, 0775))
+
+	if err := os.Symlink("data", filepath.Join(parent, "Data")); err != nil {
+		t.Skip("needs a case-sensitive file system with links")
+	}
+
+	// Empty, so the probe creates a name, which it must not leave behind.
+	require.False(t, caseInsensitiveFS(dir))
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), nil, 0664))
+	require.False(t, caseInsensitiveFS(dir))
+}
+
+// TestCaseInsensitiveFSProbesInsideDirectory covers a directory resolving names
+// unlike its parent, as a case-insensitive mount on a case-sensitive host does.
+func TestCaseInsensitiveFSProbesInsideDirectory(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows sets case sensitivity per directory")
+	}
+
+	setCaseSensitive := func(dir, state string) {
+		t.Helper()
+		if out, err := exec.Command("fsutil", "file", "setCaseSensitiveInfo", dir, state).CombinedOutput(); err != nil {
+			t.Skipf("per-directory case sensitivity is unavailable: %s", out)
+		}
+	}
+
+	// The flag only changes on an empty directory, and new ones inherit it.
+	parent := filepath.Join(t.TempDir(), "parent")
+	require.NoError(t, os.Mkdir(parent, 0775))
+	setCaseSensitive(parent, "enable")
+
+	dir := filepath.Join(parent, "data")
+	require.NoError(t, os.Mkdir(dir, 0775))
+	setCaseSensitive(dir, "disable")
+
+	require.True(t, caseInsensitiveFS(dir))
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "secret.txt"), nil, 0664))
+	require.True(t, caseInsensitiveFS(dir))
 }
 
 func TestRuleMatchesRegexFolding(t *testing.T) {

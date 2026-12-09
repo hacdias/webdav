@@ -24,22 +24,67 @@ func foldPath(p string) string {
 // caseInsensitiveFS probes the file system backing dir to see if it is case
 // insensitive. It falls back to the platform default when the probe fails.
 func caseInsensitiveFS(dir string) bool {
-	info, err := os.Stat(dir)
-	if err != nil {
-		return defaultCaseInsensitiveFS
+	// The parent resolves the name of dir, which is another file system when dir
+	// is a mount point or a link, so a name inside it is probed first.
+	if insensitive, ok := probeInside(dir); ok {
+		return insensitive
 	}
 
-	flipped, ok := flipCase(dir)
+	if insensitive, ok := sameFlipped(dir); ok {
+		return insensitive
+	}
+
+	return defaultCaseInsensitiveFS
+}
+
+// probeInside probes a name in dir, creating one when it holds none to flip.
+func probeInside(dir string) (insensitive, ok bool) {
+	if f, err := os.Open(dir); err == nil {
+		defer func() { _ = f.Close() }()
+
+		for {
+			names, err := f.Readdirnames(64)
+			for _, name := range names {
+				if insensitive, ok := sameFlipped(filepath.Join(dir, name)); ok {
+					return insensitive, true
+				}
+			}
+
+			if err != nil {
+				break
+			}
+		}
+	}
+
+	f, err := os.CreateTemp(dir, "webdav-case-probe-")
+	if err != nil {
+		return false, false
+	}
+	_ = f.Close()
+	defer func() { _ = os.Remove(f.Name()) }()
+
+	return sameFlipped(f.Name())
+}
+
+// sameFlipped reports whether name and its flipped case are the same file, with
+// ok false when that cannot be told.
+func sameFlipped(name string) (same, ok bool) {
+	flipped, ok := flipCase(name)
 	if !ok {
-		return defaultCaseInsensitiveFS
+		return false, false
 	}
 
-	other, err := os.Stat(flipped)
+	info, err := os.Lstat(name)
 	if err != nil {
-		return false
+		return false, false
 	}
 
-	return os.SameFile(info, other)
+	other, err := os.Lstat(flipped)
+	if err != nil {
+		return false, os.IsNotExist(err)
+	}
+
+	return os.SameFile(info, other), true
 }
 
 // flipCase swaps the case of the first letter in the last element of dir whose
