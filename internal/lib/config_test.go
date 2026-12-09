@@ -144,9 +144,9 @@ rules:
 
 users:
   - username: admin
-    password: admin
+    password: '{bcrypt}$2a$04$kzmQjPdPRYQ3i.UuJ1UaReSy8FpNxH3UherO0/1BS34jASDnEuRrq'
   - username: basic
-    password: basic
+    password: '{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C'
     directory: %s
     permissions: R
     rules: []
@@ -171,11 +171,11 @@ users:
 	"users": [
 		{
 			"username": "admin",
-			"password": "admin"
+			"password": "{bcrypt}$2a$04$kzmQjPdPRYQ3i.UuJ1UaReSy8FpNxH3UherO0/1BS34jASDnEuRrq"
 		},
 		{
 			"username": "basic",
-			"password": "basic",
+			"password": "{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C",
 			"directory": "%s",
 			"permissions": "R",
 			"rules": [],
@@ -201,11 +201,11 @@ permissions = "R"
 
 [[users]]
 username = "admin"
-password = "admin"
+password = "{bcrypt}$2a$04$kzmQjPdPRYQ3i.UuJ1UaReSy8FpNxH3UherO0/1BS34jASDnEuRrq"
 
 [[users]]
 username = "basic"
-password = "basic"
+password = "{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C"
 directory = "%s"
 permissions = "R"
 rules = []
@@ -311,7 +311,7 @@ directories:
 		writeAndParseConfigWithError(t, `
 users:
   - username: basic
-    password: basic
+    password: '{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C'
     directory: /tmp
     directories:
       - /tmp
@@ -344,12 +344,12 @@ directories:
   - global: `+global+`
 users:
   - username: inherited
-    password: inherited
+    password: '{bcrypt}$2a$04$Q6R/oWv5a2r12uTYqBsPvuxaxsEub37AA8B7kvHM2kRoDoVJuYySC'
   - username: single
-    password: single
+    password: '{bcrypt}$2a$04$Hj0kgqrXugqCMSkfC8/HA.EpNw0ft9QywFT8SvHeOy0jPlZItHFH2'
     directory: `+single+`
   - username: multi
-    password: multi
+    password: '{bcrypt}$2a$04$D7vBC4YYwcajq85tJeYk7eVeVGZ3CBFUOl9JndBTj7B8DAYuDG/Oy'
     directories:
       - owned: `+userMulti+`
 `, ".yml")
@@ -377,11 +377,11 @@ func TestConfigDirectoriesEnvOverrides(t *testing.T) {
 	cfg := writeAndParseConfig(t, `
 users:
   - username: inherited
-    password: inherited
+    password: '{bcrypt}$2a$04$Q6R/oWv5a2r12uTYqBsPvuxaxsEub37AA8B7kvHM2kRoDoVJuYySC'
   - username: single
-    password: single
+    password: '{bcrypt}$2a$04$Hj0kgqrXugqCMSkfC8/HA.EpNw0ft9QywFT8SvHeOy0jPlZItHFH2'
   - username: multi
-    password: multi
+    password: '{bcrypt}$2a$04$D7vBC4YYwcajq85tJeYk7eVeVGZ3CBFUOl9JndBTj7B8DAYuDG/Oy'
 `, ".yml")
 	require.NoError(t, cfg.Validate())
 
@@ -409,9 +409,9 @@ rules:
     permissions: none
 users:
   - username: inherited
-    password: inherited
+    password: '{bcrypt}$2a$04$Q6R/oWv5a2r12uTYqBsPvuxaxsEub37AA8B7kvHM2kRoDoVJuYySC'
   - username: own
-    password: own
+    password: '{bcrypt}$2a$04$U5id0lvdVU5HFk.AThfgTuDJROa7n1LrQCowYfL5Cvf5Hv2xNapU6'
     permissions: CRUD
     rules:
       - path: /mine`, ".yml")
@@ -438,11 +438,11 @@ rules:
     permissions: none
 users:
   - username: foo
-    password: bar`, ".yml", "rules cannot be set via environment variables")
+    password: '{bcrypt}$2a$04$N8tMl4zK7736ZOovwLwN6O/Qgxz9B1b.Oo9GKE9sl/Hg8b3CowuGe'`, ".yml", "rules cannot be set via environment variables")
 }
 
 func TestConfigUserEnvUnapplied(t *testing.T) {
-	config := "directory: /\nusers:\n  - username: alice\n    password: old\n"
+	config := "directory: /\nusers:\n  - username: alice\n    password: '{bcrypt}$2a$04$jiT7Z2btlIG5sbs4aLoF4u5Z.I/K/TNAY0iSaDQTQd1jLz9TxYe2S'\n"
 
 	for _, name := range []string{"WD_USERS_0_PASSWORD", "WD_USERS_0_USERNAME", "WD_USERS_1_DIRECTORY", "WD_USERS_X_PERMISSIONS"} {
 		t.Run(name, func(t *testing.T) {
@@ -463,7 +463,7 @@ rules:
     permissions: none
 users:
   - username: foo
-    password: bar`, ".yml")
+    password: '{bcrypt}$2a$04$N8tMl4zK7736ZOovwLwN6O/Qgxz9B1b.Oo9GKE9sl/Hg8b3CowuGe'`, ".yml")
 	require.NoError(t, cfg.Validate())
 
 	require.Equal(t, Permissions{}, cfg.Users[0].Permissions)
@@ -485,7 +485,7 @@ rules:
     permissions: none
 users:
   - username: foo
-    password: bar`, ".yml")
+    password: '{bcrypt}$2a$04$N8tMl4zK7736ZOovwLwN6O/Qgxz9B1b.Oo9GKE9sl/Hg8b3CowuGe'`, ".yml")
 	require.NoError(t, cfg.Validate())
 
 	require.Equal(t, cfg.Permissions, cfg.Users[0].Permissions)
@@ -506,15 +506,15 @@ rules:
     permissions: none
 users:
   - username: none
-    password: none
+    password: '{bcrypt}$2a$04$z9ZPUQPyP.0C0GbAXyzIYeucGYChlSeq4Evtxve9H5/m.RykAME/q'
     permissions: none
   - username: overwrite
-    password: overwrite
+    password: '{bcrypt}$2a$04$hpliRJgnw1JuAvprolkTjuKwMlDJ5gWGkL.bujCiozlP.b8oSAEp2'
     rules_behavior: overwrite
     rules:
       - path: /mine
   - username: empty
-    password: empty
+    password: '{bcrypt}$2a$04$XxGF0mfS7Ry4NDjNp3b.DucGs.EEYkae2DZUiZJ6Lvnha0lUC.tue'
     rules:`, ".yml")
 	require.NoError(t, cfg.Validate())
 
@@ -622,7 +622,7 @@ rules_behavior: overwrite
 
 users:
   - username: foo
-    password: bar
+    password: '{bcrypt}$2a$04$N8tMl4zK7736ZOovwLwN6O/Qgxz9B1b.Oo9GKE9sl/Hg8b3CowuGe'
     rules:
     - path: /private/access/`
 
@@ -653,7 +653,7 @@ rules:
 
 users:
   - username: foo
-    password: bar
+    password: '{bcrypt}$2a$04$N8tMl4zK7736ZOovwLwN6O/Qgxz9B1b.Oo9GKE9sl/Hg8b3CowuGe'
     rules:
     - path: /private/access/`
 
@@ -723,7 +723,7 @@ func TestConfigDirectoryMustExist(t *testing.T) {
 
 	require.ErrorIs(t, parse("directory: "+missing), os.ErrNotExist)
 	require.ErrorContains(t, parse("directory: "+file), "is not a directory")
-	require.ErrorIs(t, parse("directory: "+dir+"\nusers:\n  - username: a\n    password: a\n    directory: "+missing), os.ErrNotExist)
+	require.ErrorIs(t, parse("directory: "+dir+"\nusers:\n  - username: a\n    password: '{bcrypt}$2a$04$.YVze4CyAyXukwJekpsmVeMxBrxIWhm05FL0ID0Y1C9M37HjqtUrm'\n    directory: "+missing), os.ErrNotExist)
 
 	// Mounts may be missing, such as a disk not plugged in.
 	require.NoError(t, parse("directories:\n  - "+missing))
@@ -754,7 +754,7 @@ func TestConfigInvalidHSTS(t *testing.T) {
 func TestConfigUnknownKeys(t *testing.T) {
 	t.Parallel()
 
-	writeAndParseConfigWithError(t, "user:\n  - username: admin\n    password: admin\n", ".yml", "invalid keys: user")
+	writeAndParseConfigWithError(t, "user:\n  - username: admin\n    password: '{bcrypt}$2a$04$kzmQjPdPRYQ3i.UuJ1UaReSy8FpNxH3UherO0/1BS34jASDnEuRrq'\n", ".yml", "invalid keys: user")
 	writeAndParseConfigWithError(t, "cors:\n  allowedHosts: ['*']\n", ".yml", "invalid keys: allowedhosts")
 
 	flags := pflag.NewFlagSet("webdav", pflag.ContinueOnError)
@@ -782,6 +782,17 @@ users:
 `, ".yml", `invalid user "basic"`)
 }
 
+func TestConfigPlaintextPassword(t *testing.T) {
+	t.Parallel()
+
+	writeAndParseConfigWithError(t, `
+directory: /
+users:
+  - username: basic
+    password: basic
+`, ".yml", "password must be a {bcrypt} hash")
+}
+
 func TestConfigParseUserPasswordEnvironment(t *testing.T) {
 	content := `
 directory: /
@@ -789,7 +800,7 @@ users:
   - username: '{env}USER1_USERNAME'
     password: '{env}USER1_PASSWORD'
   - username: basic
-    password: basic
+    password: '{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C'
 `
 
 	writeAndParseConfigWithError(t, content, ".yml", `invalid user "{env}USER1_USERNAME": username environment variable is empty`)
@@ -799,7 +810,7 @@ users:
 
 	writeAndParseConfigWithError(t, content, ".yml", "password environment variable is empty")
 
-	err = os.Setenv("USER1_PASSWORD", "admin")
+	err = os.Setenv("USER1_PASSWORD", "{bcrypt}$2a$04$kzmQjPdPRYQ3i.UuJ1UaReSy8FpNxH3UherO0/1BS34jASDnEuRrq")
 	require.NoError(t, err)
 
 	cfg := writeAndParseConfig(t, content, ".yaml")
@@ -819,9 +830,9 @@ func TestConfigDuplicateUsernames(t *testing.T) {
 		writeAndParseConfigWithError(t, `
 users:
   - username: alice
-    password: one
+    password: '{bcrypt}$2a$04$d/5FRlqlwoc7oEZmBlBQbe0VhNI.BLxnLavze2SF7n6N8Y.cbbrUa'
   - username: alice
-    password: two
+    password: '{bcrypt}$2a$04$yEeS31ydoNqr2dB6Cid6Uut1wi2xII86Gx6xDlBVe2A/uh5g2hVOu'
 `, ".yml", `duplicate username "alice"`)
 	})
 
@@ -831,9 +842,9 @@ users:
 		writeAndParseConfigWithError(t, `
 users:
   - username: alice
-    password: one
+    password: '{bcrypt}$2a$04$d/5FRlqlwoc7oEZmBlBQbe0VhNI.BLxnLavze2SF7n6N8Y.cbbrUa'
   - username: '{env}COLLIDE_USERNAME'
-    password: two
+    password: '{bcrypt}$2a$04$yEeS31ydoNqr2dB6Cid6Uut1wi2xII86Gx6xDlBVe2A/uh5g2hVOu'
 `, ".yml", `duplicate username "alice"`)
 	})
 
@@ -843,9 +854,9 @@ users:
 		cfg := writeAndParseConfig(t, `
 users:
   - username: alice
-    password: one
+    password: '{bcrypt}$2a$04$d/5FRlqlwoc7oEZmBlBQbe0VhNI.BLxnLavze2SF7n6N8Y.cbbrUa'
   - username: Alice
-    password: two
+    password: '{bcrypt}$2a$04$yEeS31ydoNqr2dB6Cid6Uut1wi2xII86Gx6xDlBVe2A/uh5g2hVOu'
 `, ".yml")
 		require.Len(t, cfg.Users, 2)
 	})
