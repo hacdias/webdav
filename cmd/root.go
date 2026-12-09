@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/coreos/go-systemd/v22/activation"
-	"github.com/hacdias/webdav/v5/lib"
+	"github.com/hacdias/webdav/v6/lib"
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 )

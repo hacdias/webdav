@@ -1,4 +1,4 @@
-module github.com/hacdias/webdav/v5
+module github.com/hacdias/webdav/v6
 
 go 1.26.0
 
