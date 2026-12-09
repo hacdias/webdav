@@ -29,3 +29,6 @@ EXPOSE 6065
 HEALTHCHECK CMD [ "wget", "-q", "--spider", "http://127.0.0.1:6065/__webdav__/health" ]
 
 ENTRYPOINT [ "webdav" ]
+
+# A missing config stops the server, instead of starting it without users.
+CMD [ "-c", "/etc/webdav/config.yml" ]
