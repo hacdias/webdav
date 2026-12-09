@@ -180,9 +180,11 @@ cors:
   credentials: true
   # Allow Private Network Access preflight requests. Default is 'false'.
   allow_private_network: false
-  # The following are the default CORS settings when it is enabled.
+  # The origins allowed to make requests, required when CORS is enabled. Use '*'
+  # to allow any, to which browsers do not send credentials.
   allowed_origins:
-    - '*'
+    - https://example.com
+  # The following are the default CORS settings when it is enabled.
   allowed_headers:
     - Authorization
     - Content-Type
@@ -295,7 +297,7 @@ Symbolic links are followed, and rules are matched against the path of the link,
 
 ### CORS
 
-The `allowed_*` properties are optional and default to the values in the example above. `exposed_headers` is optional as well, but is not set if not defined. Setting `allow_private_network` to `true` to allow Private-Network-Access preflight requests. Setting `credentials` to `true`, with specific origins in `allowed_origins` since browsers refuse credentials when `*` is allowed, will allow you to:
+`allowed_origins` is required when CORS is enabled. The other `allowed_*` properties are optional and default to the values in the example above. `exposed_headers` is optional as well, but is not set if not defined. Setting `allow_private_network` to `true` to allow Private-Network-Access preflight requests. Setting `credentials` to `true`, with specific origins in `allowed_origins` since browsers refuse credentials when `*` is allowed, will allow you to:
 
 1. Use `withCredentials = true` in javascript.
 2. Use the `username:password@host` syntax.

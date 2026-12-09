@@ -54,7 +54,7 @@ func TestConfigDefaults(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, dir, cfg.Directory)
 
-	require.EqualValues(t, []string{"*"}, cfg.CORS.AllowedOrigins)
+	require.Empty(t, cfg.CORS.AllowedOrigins)
 	require.EqualValues(t, []string{"Authorization", "Content-Type", "Content-Range", "Depth", "Destination", "If", "Lock-Token", "Overwrite", "Timeout", "Translate", "X-Update-Range"}, cfg.CORS.AllowedHeaders)
 	require.EqualValues(t, []string{"COPY", "DELETE", "GET", "HEAD", "LOCK", "MKCOL", "MOVE", "OPTIONS", "PATCH", "POST", "PROPFIND", "PROPPATCH", "PUT", "UNLOCK"}, cfg.CORS.AllowedMethods)
 	require.False(t, cfg.Listing.Enabled)
@@ -690,6 +690,13 @@ func TestConfigEnv(t *testing.T) {
 	require.NoError(t, os.Setenv("WD_DEBUG", ""))
 	require.NoError(t, os.Setenv("WD_PERMISSIONS", ""))
 	require.NoError(t, os.Setenv("WD_DIRECTORY", ""))
+}
+
+func TestConfigCORSRequiresOrigins(t *testing.T) {
+	t.Parallel()
+
+	writeAndParseConfigWithError(t, "directory: /\ncors:\n  enabled: true", ".yml", "cors.allowed_origins must be set")
+	writeAndParseConfig(t, "directory: /\ncors:\n  enabled: true\n  allowed_origins: ['*']", ".yml")
 }
 
 func TestConfigTLSRequiresPaths(t *testing.T) {

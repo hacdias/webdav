@@ -95,7 +95,6 @@ func ParseConfig(filename string, flags *pflag.FlagSet) (*Config, error) {
 	v.SetDefault("Log.Format", "console")
 	v.SetDefault("Log.Outputs", []string{"stderr"})
 	v.SetDefault("Log.Colors", false)
-	v.SetDefault("CORS.Allowed_Origins", []string{"*"})
 	v.SetDefault("CORS.Allowed_Headers", []string{"Authorization", "Content-Type", "Content-Range", "Depth", "Destination", "If", "Lock-Token", "Overwrite", "Timeout", "Translate", "X-Update-Range"})
 	v.SetDefault("CORS.Allowed_Methods", []string{"COPY", "DELETE", "GET", "HEAD", "LOCK", "MKCOL", "MOVE", "OPTIONS", "PATCH", "POST", "PROPFIND", "PROPPATCH", "PUT", "UNLOCK"})
 	v.SetDefault("Listing.Enabled", false)
@@ -301,6 +300,11 @@ func (c *Config) Validate() error {
 	// Browsers ignore the header without max-age.
 	if c.HSTS != "" && !strings.Contains(strings.ToLower(c.HSTS), "max-age=") {
 		return errors.New("invalid config: hsts must be true, false or a header value with max-age")
+	}
+
+	// The CORS library allows every origin when given none.
+	if c.CORS.Enabled && len(c.CORS.AllowedOrigins) == 0 {
+		return errors.New("invalid config: cors.allowed_origins must be set when cors is enabled")
 	}
 
 	err = c.UserPermissions.Validate()
