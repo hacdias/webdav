@@ -84,6 +84,8 @@ The configuration can be provided as a YAML, JSON or TOML file. Below is an exam
 all the options available, as well as what they mean. Keys use snake_case.
 
 ```yaml
+# Address to listen on. Default is 127.0.0.1, so only this machine can connect.
+# The Docker image sets WD_ADDRESS to 0.0.0.0, which takes precedence over this.
 address: 0.0.0.0
 port: 6065
 

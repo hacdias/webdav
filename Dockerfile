@@ -21,6 +21,9 @@ RUN mkdir /data && chown 1000:1000 /data
 USER 1000:1000
 WORKDIR /data
 
+# Reachable from outside the container. Overrides address in the config.
+ENV WD_ADDRESS=0.0.0.0
+
 EXPOSE 6065
 
 HEALTHCHECK CMD [ "wget", "-q", "--spider", "http://127.0.0.1:6065/__webdav__/health" ]
