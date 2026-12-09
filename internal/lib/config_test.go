@@ -698,6 +698,15 @@ func TestConfigEnv(t *testing.T) {
 	require.True(t, cfg.Permissions.Update)
 }
 
+func TestConfigPrefixNormalized(t *testing.T) {
+	t.Parallel()
+
+	for prefix, want := range map[string]string{"dav": "/dav", "/dav/": "/dav", "/dav": "/dav", "/": "/", `""`: "/"} {
+		cfg := writeAndParseConfig(t, "directory: /\nprefix: "+prefix, ".yml")
+		require.Equal(t, want, cfg.Prefix, prefix)
+	}
+}
+
 func TestConfigDirectoryMustExist(t *testing.T) {
 	t.Parallel()
 

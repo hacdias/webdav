@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -306,6 +307,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("invalid config: %w", err)
 		}
 	}
+
+	// Request paths are rooted and matched in whole segments, so the prefix is too.
+	c.Prefix = path.Join("/", c.Prefix)
 
 	// A boolean arrives as "1" or "0", since the field is weakly typed.
 	switch strings.ToLower(c.HSTS) {
