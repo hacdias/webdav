@@ -153,8 +153,8 @@ rules: []
 # - append: when a user has rules defined, these will be appended to the global
 #   rules already defined. That is, for this user, their own specific rules will
 #   be checked first, and then the global rules.
-# Default is 'overwrite'.
-rules_behavior: overwrite
+# Default is 'append'.
+rules_behavior: append
 
 # Logging configuration
 log:
