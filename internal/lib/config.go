@@ -20,7 +20,7 @@ const (
 	DefaultTLS     = false
 	DefaultCert    = "cert.pem"
 	DefaultKey     = "key.pem"
-	DefaultAddress = "0.0.0.0"
+	DefaultAddress = "127.0.0.1"
 	DefaultPort    = 6065
 	DefaultPrefix  = "/"
 )
