@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/hacdias/webdav/v5/cmd"
+	"github.com/hacdias/webdav/v6/cmd"
 )
 
 func main() {

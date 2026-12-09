@@ -3,7 +3,7 @@ name: webdav
 services:
   app:
     container_name: webdav
-    image: 'ghcr.io/hacdias/webdav:v5'
+    image: 'ghcr.io/hacdias/webdav:v6'
     ports:
      - '6065:6065'
     restart: always
