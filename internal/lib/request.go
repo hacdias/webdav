@@ -115,12 +115,13 @@ func newRequest(r *http.Request, prefix string) (*request, error) {
 	return ctx, nil
 }
 
-// stripPrefix removes prefix from p, failing when p does not start with it.
+// stripPrefix removes prefix from p, failing when p does not start with it as
+// whole segments, so that "/dav" does not serve "/davfoo" as "/foo".
 func stripPrefix(p, prefix string) (string, error) {
 	if prefix == "" {
 		return p, nil
 	}
-	if stripped := strings.TrimPrefix(p, prefix); len(stripped) < len(p) {
+	if stripped, ok := strings.CutPrefix(p, prefix); ok && (stripped == "" || stripped[0] == '/' || strings.HasSuffix(prefix, "/")) {
 		return stripped, nil
 	}
 	return "", errors.New("invalid url prefix")
