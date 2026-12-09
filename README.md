@@ -79,7 +79,7 @@ For clients that use it, the server also supports partial `PUT` requests with `C
 ## Configuration
 
 The configuration can be provided as a YAML, JSON or TOML file. Below is an example of a YAML configuration file with 
-all the options available, as well as what they mean. Top-level keys use camelCase and keys nested inside a section use snake_case.
+all the options available, as well as what they mean. Keys use snake_case.
 
 ```yaml
 address: 0.0.0.0
@@ -104,12 +104,12 @@ prefix: /
 debug: false
 
 # Disable sniffing the files to detect their content type. Default is 'false'.
-noSniff: false
+no_sniff: false
 
 # Whether the server runs behind a trusted proxy or not. When this is true,
 # the last entry of the X-Forwarded-For header, which the proxy appends, is
 # logged as the remote address (if available).
-behindProxy: false
+behind_proxy: false
 
 # The directory that will be able to be accessed by the users when connecting.
 # This directory will be used by users unless they have their own 'directory' defined.
@@ -152,7 +152,7 @@ rules: []
 #   rules already defined. That is, for this user, their own specific rules will
 #   be checked first, and then the global rules.
 # Default is 'overwrite'.
-rulesBehavior: overwrite
+rules_behavior: overwrite
 
 # Logging configuration
 log:
@@ -172,7 +172,7 @@ cors:
   # Allow Private Network Access preflight requests. Default is 'false'.
   allow_private_network: false
   # The following are the default CORS settings when it is enabled.
-  allowed_hosts:
+  allowed_origins:
     - '*'
   allowed_headers:
     - Authorization
@@ -263,7 +263,7 @@ users:
 # If you're delegating the authentication to a different service, you can proxy
 # the username using basic authentication, and then disable webdav's password
 # check using the option:
-# noPassword: true
+# no_password: true
 ```
 
 ### Rules
@@ -286,7 +286,7 @@ Symbolic links are followed, and rules are matched against the path of the link,
 
 ### CORS
 
-The `allowed_*` properties are optional and default to the values in the example above. `exposed_headers` is optional as well, but is not set if not defined. Setting `allow_private_network` to `true` to allow Private-Network-Access preflight requests. Setting `credentials` to `true`, with specific origins in `allowed_hosts` since browsers refuse credentials when `*` is allowed, will allow you to:
+The `allowed_*` properties are optional and default to the values in the example above. `exposed_headers` is optional as well, but is not set if not defined. Setting `allow_private_network` to `true` to allow Private-Network-Access preflight requests. Setting `credentials` to `true`, with specific origins in `allowed_origins` since browsers refuse credentials when `*` is allowed, will allow you to:
 
 1. Use `withCredentials = true` in javascript.
 2. Use the `username:password@host` syntax.
@@ -409,7 +409,7 @@ before = common.conf
 
 [Definition]
 # Failregex to match failed logins and extract remote_address only. With
-# behindProxy, the address is logged without a port.
+# behind_proxy, the address is logged without a port.
 failregex = ^.*invalid (?:password|username)\s*\{.*"remote_address":\s*"<HOST>(?::\d+)?"
 
 ignoreregex =

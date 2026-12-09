@@ -84,7 +84,7 @@ type UserPermissions struct {
 	Directories   DirectoryMounts
 	Permissions   Permissions
 	Rules         []*Rule
-	RulesBehavior RulesBehavior
+	RulesBehavior RulesBehavior `mapstructure:"rules_behavior"`
 
 	directoryExplicit   bool
 	directoriesExplicit bool

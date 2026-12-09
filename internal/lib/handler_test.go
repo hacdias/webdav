@@ -699,7 +699,7 @@ func TestServerAuthenticationNoPassword(t *testing.T) {
 
 	srv := makeTestServer(t, fmt.Sprintf(`
 directory: %s
-noPassword: true
+no_password: true
 permissions: CRUD
 
 users:
@@ -1550,7 +1550,7 @@ rules:
 users:
   - username: basic
     password: basic
-    rulesBehavior: append
+    rules_behavior: append
     rules:
       - path: "/data/secret/"
         permissions: none`,

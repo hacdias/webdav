@@ -35,9 +35,9 @@ type Config struct {
 	Cert            string
 	Key             string
 	Prefix          string
-	NoSniff         bool
-	NoPassword      bool
-	BehindProxy     bool
+	NoSniff         bool `mapstructure:"no_sniff"`
+	NoPassword      bool `mapstructure:"no_password"`
+	BehindProxy     bool `mapstructure:"behind_proxy"`
 	HSTS            string
 	Log             Log
 	CORS            CORS
@@ -84,17 +84,17 @@ func ParseConfig(filename string, flags *pflag.FlagSet) (*Config, error) {
 	v.SetDefault("Prefix", DefaultPrefix)
 
 	// Other defaults
-	v.SetDefault("RulesBehavior", RulesOverwrite)
+	v.SetDefault("Rules_Behavior", RulesOverwrite)
 	v.SetDefault("Directory", ".")
 	v.SetDefault("Permissions", "R")
 	v.SetDefault("Debug", false)
-	v.SetDefault("NoSniff", false)
-	v.SetDefault("NoPassword", false)
+	v.SetDefault("No_Sniff", false)
+	v.SetDefault("No_Password", false)
 	v.SetDefault("HSTS", "")
 	v.SetDefault("Log.Format", "console")
 	v.SetDefault("Log.Outputs", []string{"stderr"})
 	v.SetDefault("Log.Colors", true)
-	v.SetDefault("CORS.Allowed_Hosts", []string{"*"})
+	v.SetDefault("CORS.Allowed_Origins", []string{"*"})
 	v.SetDefault("CORS.Allowed_Headers", []string{"Authorization", "Content-Type", "Content-Range", "Depth", "Destination", "If", "Lock-Token", "Overwrite", "Timeout", "Translate", "X-Update-Range"})
 	v.SetDefault("CORS.Allowed_Methods", []string{"COPY", "DELETE", "GET", "HEAD", "LOCK", "MKCOL", "MOVE", "OPTIONS", "PATCH", "POST", "PROPFIND", "PROPPATCH", "PUT", "UNLOCK"})
 	v.SetDefault("Listing.Enabled", false)
@@ -160,7 +160,7 @@ func ParseConfig(filename string, flags *pflag.FlagSet) (*Config, error) {
 			cfg.Users[i].Permissions = cfg.Permissions
 		}
 
-		userRulesBehaviorKey := fmt.Sprintf("Users.%d.RulesBehavior", i)
+		userRulesBehaviorKey := fmt.Sprintf("Users.%d.Rules_Behavior", i)
 		if isExplicitlySet(v, flags, userRulesBehaviorKey) {
 			cfg.Users[i].RulesBehavior = RulesBehavior(v.GetString(userRulesBehaviorKey))
 		} else {
@@ -429,7 +429,7 @@ type CORS struct {
 	Credentials         bool
 	AllowPrivateNetwork bool     `mapstructure:"allow_private_network"`
 	AllowedHeaders      []string `mapstructure:"allowed_headers"`
-	AllowedHosts        []string `mapstructure:"allowed_hosts"`
+	AllowedOrigins      []string `mapstructure:"allowed_origins"`
 	AllowedMethods      []string `mapstructure:"allowed_methods"`
 	ExposedHeaders      []string `mapstructure:"exposed_headers"`
 }

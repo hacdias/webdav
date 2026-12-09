@@ -70,7 +70,7 @@ func NewHandler(c *Config) (http.Handler, error) {
 		return cors.New(cors.Options{
 			AllowCredentials:    c.CORS.Credentials,
 			AllowPrivateNetwork: c.CORS.AllowPrivateNetwork,
-			AllowedOrigins:      c.CORS.AllowedHosts,
+			AllowedOrigins:      c.CORS.AllowedOrigins,
 			AllowedMethods:      c.CORS.AllowedMethods,
 			AllowedHeaders:      c.CORS.AllowedHeaders,
 			ExposedHeaders:      c.CORS.ExposedHeaders,
