@@ -150,7 +150,12 @@ func (u *handlerUser) handlePartialUpdate(w http.ResponseWriter, r *http.Request
 	if updateRange.hasEnd {
 		body, cleanup, err = spoolBoundedBody(r.Body, updateRange.end-updateRange.offset+1)
 		if err != nil {
-			writePartialUpdateError(w, err, http.StatusMethodNotAllowed)
+			// Other than a length mismatch, these come from the temporary file.
+			if errors.As(err, new(partialUpdateError)) {
+				writePartialUpdateError(w, err, http.StatusMethodNotAllowed)
+			} else {
+				writeFileError(w, err, http.StatusMethodNotAllowed)
+			}
 			return
 		}
 		defer cleanup()

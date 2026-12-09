@@ -334,6 +334,25 @@ func TestServerPutPreconditions(t *testing.T) {
 	require.Equal(t, http.StatusCreated, put("/c.txt", map[string]string{"If-None-Match": "*"}))
 }
 
+func TestServerPartialUpdateHidesTempPath(t *testing.T) {
+	dir := makeTestDirectory(t, map[string][]byte{"a.txt": []byte("a")})
+
+	srv := makeTestServer(t, fmt.Sprintf("directory: %s\npermissions: CRUD", dir))
+	defer srv.Close()
+
+	missing := filepath.Join(t.TempDir(), "missing")
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, missing)
+	}
+
+	code, body := doRequest(t, "PATCH", srv.URL+"/a.txt", "", "", map[string]string{
+		"Content-Type":   "application/x-sabredav-partialupdate",
+		"X-Update-Range": "bytes=0-0",
+	}, "b")
+	require.Equal(t, http.StatusMethodNotAllowed, code)
+	require.NotContains(t, body, missing)
+}
+
 func TestServerPartialUpdateHidesPaths(t *testing.T) {
 	t.Parallel()
 
