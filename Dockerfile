@@ -9,7 +9,7 @@ COPY ./go.sum ./
 RUN go mod download
 
 COPY . /webdav/
-RUN go build -o main -trimpath -ldflags="-s -w -X 'github.com/hacdias/webdav/v6/cmd.version=$VERSION'" .
+RUN go build -o main -trimpath -ldflags="-s -w -X 'github.com/hacdias/webdav/v6/cmd.version=$VERSION' -X 'github.com/hacdias/webdav/v6/internal/lib.DefaultAddress=0.0.0.0'" .
 
 FROM busybox:1.38-musl
 
@@ -20,9 +20,6 @@ RUN mkdir /data && chown 1000:1000 /data
 
 USER 1000:1000
 WORKDIR /data
-
-# Reachable from outside the container. Overrides address in the config.
-ENV WD_ADDRESS=0.0.0.0
 
 EXPOSE 6065
 

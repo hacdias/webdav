@@ -17,13 +17,15 @@ import (
 )
 
 const (
-	DefaultTLS     = false
-	DefaultCert    = "cert.pem"
-	DefaultKey     = "key.pem"
-	DefaultAddress = "127.0.0.1"
-	DefaultPort    = 6065
-	DefaultPrefix  = "/"
+	DefaultTLS    = false
+	DefaultCert   = "cert.pem"
+	DefaultKey    = "key.pem"
+	DefaultPort   = 6065
+	DefaultPrefix = "/"
 )
+
+// DefaultAddress is set at build time to 0.0.0.0 for the Docker image.
+var DefaultAddress = "127.0.0.1"
 
 var errDirectoryConflict = errors.New("directory and directories cannot both be defined")
 
