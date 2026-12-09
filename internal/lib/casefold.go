@@ -24,6 +24,11 @@ func foldPath(p string) string {
 // caseInsensitiveFS probes the file system backing dir to see if it is case
 // insensitive. It falls back to the platform default when the probe fails.
 func caseInsensitiveFS(dir string) bool {
+	// A mount missing at startup may turn out to be either, so fold to keep deny rules effective.
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		return true
+	}
+
 	// The parent resolves the name of dir, which is another file system when dir
 	// is a mount point or a link, so a name inside it is probed first.
 	if insensitive, ok := probeInside(dir); ok {
