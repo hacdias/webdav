@@ -8,7 +8,7 @@ Guidance for Claude when working in this repository (`hacdias/webdav`).
 
 ## Handling security advisories
 
-Advisory state lives on GitHub and is driven with the `gh` CLI: `triage → draft → published`, plus `closed`. Reports are routed as per [SECURITY.md](../SECURITY.md); only `5.x` is supported.
+Advisory state lives on GitHub and is driven with the `gh` CLI: `triage → draft → published`, plus `closed`. Reports are routed as per [SECURITY.md](../SECURITY.md); only `6.x` is supported.
 
 ### 1. Fetch
 
@@ -79,7 +79,7 @@ jq -Rs '{description: .}' desc.md \
 
 ### 5. Affected versions
 
-The package is always `{ecosystem: "go", name: "github.com/hacdias/webdav/v5"}`. `vulnerable_version_range` ends at the last release before the fix; add a lower bound when the defect was introduced in a known version, confirming with `git log -S` and `git tag --contains`. `patched_versions` is the release carrying the fix.
+The package is `{ecosystem: "go", name: "github.com/hacdias/webdav/v6"}`. When the defect predates v6, add a `github.com/hacdias/webdav/v5` entry too, without `patched_versions`, as 5.x gets no fixes. `vulnerable_version_range` ends at the last release before the fix; add a lower bound when the defect was introduced in a known version, confirming with `git log -S` and `git tag --contains`. `patched_versions` is the release carrying the fix.
 
 ```bash
 printf '%s' '{"vulnerabilities":[{"package":{"ecosystem":"go","name":"github.com/hacdias/webdav/v5"},"vulnerable_version_range":">= 5.10.0, <= 5.14.1","patched_versions":"5.14.2","vulnerable_functions":[]}]}' \
