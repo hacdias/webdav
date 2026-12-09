@@ -1,6 +1,7 @@
 package lib
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -797,4 +798,25 @@ users:
 `, ".yml")
 		require.Len(t, cfg.Users, 2)
 	})
+}
+
+func TestConfigWorkingDirectorySearchedLast(t *testing.T) {
+	exe, err := os.Executable()
+	require.NoError(t, err)
+
+	beside := filepath.Join(filepath.Dir(exe), "config.yml")
+	file, err := os.OpenFile(beside, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0666)
+	if err != nil {
+		t.Skip("cannot create a config next to the test binary")
+	}
+	t.Cleanup(func() { _ = os.Remove(beside) })
+	_, err = file.WriteString("port: 1111")
+	require.NoError(t, errors.Join(err, file.Close()))
+
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("config.yml", []byte("port: 2222"), 0666))
+
+	cfg, err := ParseConfig("", nil)
+	require.NoError(t, err)
+	require.Equal(t, 1111, cfg.Port)
 }

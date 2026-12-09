@@ -63,12 +63,12 @@ func ParseConfig(filename string, flags *pflag.FlagSet) (*Config, error) {
 		})
 	}
 
-	// Configuration file settings, /etc/webdav/ first as the working directory may be served.
+	// Configuration file settings, the working directory last as it may be served.
 	v.AddConfigPath("/etc/webdav/")
-	v.AddConfigPath(".")
 	if path, err := os.Executable(); err == nil {
 		v.AddConfigPath(filepath.Dir(path))
 	}
+	v.AddConfigPath(".")
 
 	v.SetConfigName("config")
 	if filename != "" {

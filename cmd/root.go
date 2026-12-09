@@ -36,8 +36,8 @@ var rootCmd = &cobra.Command{
 config.{json, toml, yaml, yml} in the following directories:
 
 - /etc/webdav/
-- ./
 - the directory of the webdav binary
+- ./
 
 The precedence of the configuration values are as follows:
 
