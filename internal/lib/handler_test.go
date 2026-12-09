@@ -1590,6 +1590,33 @@ users:
 	}
 }
 
+func TestServerLockTimeoutCapped(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{"0.txt": nil, "1.txt": nil, "2.txt": nil, "3.txt": nil, "4.txt": nil, "5.txt": nil})
+
+	srv := makeTestServer(t, fmt.Sprintf("directory: %s\npermissions: CRUD", dir))
+	defer srv.Close()
+
+	for i, tc := range []struct{ timeout, want string }{
+		{"", "Second-3600"},
+		{"Infinite, Second-60", "Second-3600"},
+		{"Second-99999", "Second-3600"},
+		{"Second-60", "Second-60"},
+		{"infinite", "Second-3600"},
+		{"second-60", "Second-60"},
+	} {
+		headers := map[string]string{}
+		if tc.timeout != "" {
+			headers["Timeout"] = tc.timeout
+		}
+
+		code, body := doRequest(t, "LOCK", fmt.Sprintf("%s/%d.txt", srv.URL, i), "", "", headers, exclusiveWriteLock)
+		require.Equal(t, http.StatusOK, code, tc.timeout)
+		require.Contains(t, body, "<D:timeout>"+tc.want+"</D:timeout>", tc.timeout)
+	}
+}
+
 func TestServerPropfindFiniteDepth(t *testing.T) {
 	t.Parallel()
 
