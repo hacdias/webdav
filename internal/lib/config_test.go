@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -693,6 +694,26 @@ func TestConfigInvalidHSTS(t *testing.T) {
 	for _, value := range []string{"31536000", "yes"} {
 		writeAndParseConfigWithError(t, "directory: /\nhsts: "+value, ".yml", "hsts must be")
 	}
+}
+
+func TestConfigUnknownKeys(t *testing.T) {
+	t.Parallel()
+
+	writeAndParseConfigWithError(t, "user:\n  - username: admin\n    password: admin\n", ".yml", "invalid keys: user")
+	writeAndParseConfigWithError(t, "cors:\n  allowedHosts: ['*']\n", ".yml", "invalid keys: allowedhosts")
+
+	flags := pflag.NewFlagSet("webdav", pflag.ContinueOnError)
+	flags.String("config", "", "")
+	flags.Bool("help", false, "")
+	flags.Int("port", DefaultPort, "")
+	require.NoError(t, flags.Parse([]string{"--port", "8080"}))
+
+	tmpFile := filepath.Join(t.TempDir(), "config.yml")
+	require.NoError(t, os.WriteFile(tmpFile, nil, 0666))
+
+	cfg, err := ParseConfig(tmpFile, flags)
+	require.NoError(t, err)
+	require.Equal(t, 8080, cfg.Port)
 }
 
 func TestConfigMalformedBcryptHash(t *testing.T) {
