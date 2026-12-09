@@ -1422,6 +1422,53 @@ rules:
 	require.Equal(t, http.StatusForbidden, do(t, "PROPFIND", grantSrv.URL+"/pub"))
 }
 
+// TestServerRulesRegexTrailingSlash covers a regex anchored at the end of a file
+// name being evaded by a trailing slash, which the file system drops.
+func TestServerRulesRegexTrailingSlash(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{
+		"project/.env":    []byte("secret"),
+		"www/index.php":   []byte("old"),
+		"stage/shell.php": []byte("new"),
+	})
+
+	srv := makeTestServer(t, fmt.Sprintf(`
+directory: %s
+permissions: CRUD
+rules:
+  - regex: '^/www/.*\.php$'
+    permissions: R
+  - regex: '\.env$'
+    permissions: none
+`, dir))
+	defer srv.Close()
+
+	for _, path := range []string{"/project/.env", "/project/.env/", "/project/.env/."} {
+		for _, method := range []string{"GET", "PUT", "DELETE"} {
+			code, _ := doRequest(t, method, srv.URL+path, "", "", nil, "")
+			require.Equal(t, http.StatusForbidden, code, method, path)
+		}
+	}
+
+	for _, path := range []string{"/www/index.php/", "/www/shell.php/"} {
+		code, _ := doRequest(t, "PUT", srv.URL+path, "", "", nil, "written")
+		require.Equal(t, http.StatusForbidden, code, path)
+
+		code, _ = doRequest(t, "COPY", srv.URL+"/stage/shell.php", "", "", map[string]string{"Destination": srv.URL + path}, "")
+		require.Equal(t, http.StatusForbidden, code, path)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "project", ".env"))
+	require.NoError(t, err)
+	require.Equal(t, "secret", string(data))
+
+	data, err = os.ReadFile(filepath.Join(dir, "www", "index.php"))
+	require.NoError(t, err)
+	require.Equal(t, "old", string(data))
+	require.NoFileExists(t, filepath.Join(dir, "www", "shell.php"))
+}
+
 // doRequest sends a raw request, for what gowebdav does not expose directly.
 // An empty username sends no credentials.
 func doRequest(t *testing.T, method, url, username, password string, headers map[string]string, body string) (int, string) {

@@ -33,15 +33,17 @@ func (r *Rule) Validate() error {
 
 // Matches checks if [Rule] matches the given path. When caseInsensitive is set
 // the backing file system ignores case, so this must too. A regex is tried
-// against the folded path as well as the path as written, which only widens it
-// to spellings naming the same file.
+// against the folded path as well as the path as written, and without the
+// trailing slash the file system drops, which only widens it to spellings
+// naming the same file.
 func (r *Rule) Matches(path string, caseInsensitive bool) bool {
 	if r.Regex != nil {
-		if caseInsensitive {
-			return r.Regex.MatchString(path) || r.Regex.MatchString(foldPath(path))
+		if clean := cleanName(path); clean != path && r.matchesRegex(clean, caseInsensitive) {
+			return true
 		}
 
-		return r.Regex.MatchString(path)
+		// TODO(v6): match the clean path only, as listings do. Breaking: "^/secret/" stops covering "/secret/".
+		return r.matchesRegex(path, caseInsensitive)
 	}
 
 	if caseInsensitive {
@@ -49,6 +51,10 @@ func (r *Rule) Matches(path string, caseInsensitive bool) bool {
 	}
 
 	return strings.HasPrefix(path, r.Path)
+}
+
+func (r *Rule) matchesRegex(path string, caseInsensitive bool) bool {
+	return r.Regex.MatchString(path) || caseInsensitive && r.Regex.MatchString(foldPath(path))
 }
 
 // matchesCollection checks if [Rule] names path as the collection it governs,
