@@ -692,6 +692,13 @@ func TestConfigEnv(t *testing.T) {
 	require.NoError(t, os.Setenv("WD_DIRECTORY", ""))
 }
 
+func TestConfigTLSRequiresPaths(t *testing.T) {
+	t.Parallel()
+
+	writeAndParseConfigWithError(t, "directory: /\ntls: true", ".yml", "Cert must be defined")
+	writeAndParseConfigWithError(t, "directory: /\ntls: true\ncert: /cert.pem", ".yml", "Key must be defined")
+}
+
 func TestConfigInvalidHSTS(t *testing.T) {
 	t.Parallel()
 

@@ -95,10 +95,11 @@ all the options available, as well as what they mean. Keys use snake_case.
 address: 0.0.0.0
 port: 6065
 
-# TLS-related settings if you want to enable TLS directly.
+# TLS-related settings if you want to enable TLS directly. With tls enabled,
+# cert and key are required.
 tls: false
-cert: cert.pem
-key: key.pem
+cert: /etc/webdav/cert.pem
+key: /etc/webdav/key.pem
 
 # Send a Strict-Transport-Security header on HTTPS responses, so browsers only
 # use HTTPS with this host. Set to true for 'max-age=31536000' (a year), or to

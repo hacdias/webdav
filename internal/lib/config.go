@@ -18,8 +18,6 @@ import (
 
 const (
 	DefaultTLS    = false
-	DefaultCert   = "cert.pem"
-	DefaultKey    = "key.pem"
 	DefaultPort   = 6065
 	DefaultPrefix = "/"
 )
@@ -82,8 +80,6 @@ func ParseConfig(filename string, flags *pflag.FlagSet) (*Config, error) {
 
 	// Defaults shared with flags
 	v.SetDefault("TLS", DefaultTLS)
-	v.SetDefault("Cert", DefaultCert)
-	v.SetDefault("Key", DefaultKey)
 	v.SetDefault("Address", DefaultAddress)
 	v.SetDefault("Port", DefaultPort)
 	v.SetDefault("Prefix", DefaultPrefix)
