@@ -193,6 +193,8 @@ cors:
     - Depth
     - Destination
     - If
+    - If-Match
+    - If-None-Match
     - Lock-Token
     - Overwrite
     - TimeOut
@@ -213,7 +215,8 @@ cors:
     - PROPFIND
     - PROPPATCH
     - PUT
-  exposed_headers: []
+  exposed_headers:
+    - ETag
 
 # HTML Directory Listing configuration
 listing:
@@ -298,7 +301,7 @@ Symbolic links are followed, and rules are matched against the path of the link,
 
 ### CORS
 
-`allowed_origins` is required when CORS is enabled. The other `allowed_*` properties are optional and default to the values in the example above. `exposed_headers` is optional as well, but is not set if not defined. Setting `allow_private_network` to `true` to allow Private-Network-Access preflight requests. Setting `credentials` to `true`, with specific origins in `allowed_origins` since browsers refuse credentials when `*` is allowed, will allow you to:
+`allowed_origins` is required when CORS is enabled. The other `allowed_*` properties and `exposed_headers` are optional and default to the values in the example above. Setting `allow_private_network` to `true` to allow Private-Network-Access preflight requests. Setting `credentials` to `true`, with specific origins in `allowed_origins` since browsers refuse credentials when `*` is allowed, will allow you to:
 
 1. Use `withCredentials = true` in javascript.
 2. Use the `username:password@host` syntax.

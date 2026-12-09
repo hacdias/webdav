@@ -86,6 +86,35 @@ func TestServerDefaults(t *testing.T) {
 	require.ErrorContains(t, client.Write("/foo.txt", []byte("hello world 2"), 0666), "403")
 }
 
+func TestServerCORSConditionalPut(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{"a.txt": []byte("a")})
+
+	srv := makeTestServer(t, fmt.Sprintf("directory: %s\ncors:\n  enabled: true\n  allowed_origins: ['https://a.example']", dir))
+	defer srv.Close()
+
+	req, err := http.NewRequest(http.MethodOptions, srv.URL+"/a.txt", nil)
+	require.NoError(t, err)
+	req.Header.Set("Origin", "https://a.example")
+	req.Header.Set("Access-Control-Request-Method", "PUT")
+	req.Header.Set("Access-Control-Request-Headers", "if-match, if-none-match")
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, "https://a.example", resp.Header.Get("Access-Control-Allow-Origin"))
+
+	req, err = http.NewRequest(http.MethodGet, srv.URL+"/a.txt", nil)
+	require.NoError(t, err)
+	req.Header.Set("Origin", "https://a.example")
+
+	resp, err = http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.True(t, strings.EqualFold("ETag", resp.Header.Get("Access-Control-Expose-Headers")))
+}
+
 func TestServerCORSPrivateNetwork(t *testing.T) {
 	t.Parallel()
 
