@@ -9,4 +9,4 @@ services:
     restart: always
     volumes:
       - ./data:/data
-      - ./config.yml:/config.yml:ro
+      - ./config.yml:/etc/webdav/config.yml:ro
