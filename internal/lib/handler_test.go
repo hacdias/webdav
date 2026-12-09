@@ -162,7 +162,7 @@ directory: %s
 prefix: %s
 users:
   - username: basic
-    password: basic
+    password: '{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C'
 `, dir, tc.prefix))
 			defer srv.Close()
 
@@ -738,24 +738,13 @@ permissions: CRUD
 
 users:
   - username: basic
-    password: basic
-  - username: bcrypt
-    password: "{bcrypt}$2a$12$222dfz8Nweoyvy8OwI8.me9nfaRfuz8lqGkiiYSMH1lLMHO26qWom"
+    password: '{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C'
 `, dir))
 
-	t.Run("Basic Auth (Plaintext)", func(t *testing.T) {
+	t.Run("Basic Auth", func(t *testing.T) {
 		t.Parallel()
 
 		client := gowebdav.NewClient(srv.URL, "basic", "basic")
-
-		files, err := client.ReadDir("/")
-		require.NoError(t, err)
-		require.Len(t, files, 2)
-	})
-
-	t.Run("Basic Auth (BCrypt)", func(t *testing.T) {
-		t.Parallel()
-		client := gowebdav.NewClient(srv.URL, "bcrypt", "bcrypt")
 
 		files, err := client.ReadDir("/")
 		require.NoError(t, err)
@@ -838,7 +827,7 @@ permissions: CRUD
 
 users:
   - username: basic
-    password: basic
+    password: '{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C'
     rules:
     - regex: "^.+.js$"
       permissions: R
@@ -920,7 +909,7 @@ permissions: none
 
 users:
   - username: basic
-    password: basic
+    password: '{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C'
     rules:
     - regex: "^.+.js$"
       permissions: R
@@ -969,7 +958,7 @@ prefix: /prefix
 
 users:
   - username: basic
-    password: basic
+    password: '{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C'
     rules:
     - regex: "^.+.js$"
       permissions: R
@@ -1209,10 +1198,10 @@ permissions: CR
 
 users:
   - username: a
-    password: a
+    password: '{bcrypt}$2a$04$.YVze4CyAyXukwJekpsmVeMxBrxIWhm05FL0ID0Y1C9M37HjqtUrm'
     directory: %s/a
   - username: b
-    password: b
+    password: '{bcrypt}$2a$04$BQ.geyOyIA0vT6vxe9yPduVqBgbU6Ff5xqLvnMdzZ.wOvSWcXGu4u'
     directory: %s/b
     permissions: R
 `, dir, dir, dir))
@@ -1644,7 +1633,7 @@ rules:
     permissions: CRUD
 users:
   - username: basic
-    password: basic
+    password: '{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C'
     rules_behavior: append
     rules:
       - path: "/data/secret/"
@@ -2201,10 +2190,10 @@ directory: %s
 permissions: none
 users:
   - username: reader
-    password: reader
+    password: '{bcrypt}$2a$04$qeAJ91L.A.Z.w98rmeIvmenXerRkXdAcJFfnoM85mjGnbajK8sDUm'
     permissions: R
   - username: writer
-    password: writer
+    password: '{bcrypt}$2a$04$XjPtun9EzAuqQV78EZu3NudWUUEO/l.VD94msbNAwZlC54.YEI4lm'
     permissions: CRUD
 `, dir))
 	defer srv.Close()
@@ -2245,12 +2234,12 @@ directory: %s
 permissions: none
 users:
   - username: alice
-    password: alice
+    password: '{bcrypt}$2a$04$fFj3eM3V9dDE/2R7.Luc9OMDuO0YCjS6VtKxVujY21MwGJ3UMhss2'
     rules:
       - path: /a/
         permissions: CRUD
   - username: bob
-    password: bob
+    password: '{bcrypt}$2a$04$LH8Pc1ZiUB9Uw6SrCGlwROE1YjuXnug4CLvfuCkejfLGtrhDNo8K.'
     rules:
       - path: /b/
         permissions: CRUD
@@ -2300,11 +2289,11 @@ func TestServerLockNamesStayInsideDirectory(t *testing.T) {
 permissions: none
 users:
   - username: alice
-    password: alice
+    password: '{bcrypt}$2a$04$fFj3eM3V9dDE/2R7.Luc9OMDuO0YCjS6VtKxVujY21MwGJ3UMhss2'
     directory: %s
     permissions: CRUD
   - username: bob
-    password: bob
+    password: '{bcrypt}$2a$04$LH8Pc1ZiUB9Uw6SrCGlwROE1YjuXnug4CLvfuCkejfLGtrhDNo8K.'
     directory: %s
     permissions: CRUD
 `, filepath.Join(dir, "alice"), filepath.Join(dir, "bob")))
@@ -2344,13 +2333,13 @@ func TestServerMultiDirectoriesRootLock(t *testing.T) {
 permissions: none
 users:
   - username: carol
-    password: carol
+    password: '{bcrypt}$2a$04$HU/mHniQ5pjHQLF0LbUZVeTzYS4zASlMDGNyhIFCq/LRyPIe.WBZ6'
     permissions: CRUD
     directories:
       - name: docs
         path: %s
   - username: bob
-    password: bob
+    password: '{bcrypt}$2a$04$LH8Pc1ZiUB9Uw6SrCGlwROE1YjuXnug4CLvfuCkejfLGtrhDNo8K.'
     directory: %s
     permissions: CRUD
 `, docs, other))

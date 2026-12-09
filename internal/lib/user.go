@@ -18,11 +18,7 @@ type User struct {
 }
 
 func (u User) checkPassword(input string) bool {
-	if savedPassword, ok := strings.CutPrefix(u.Password, "{bcrypt}"); ok {
-		return bcrypt.CompareHashAndPassword([]byte(savedPassword), []byte(input)) == nil
-	}
-
-	return subtle.ConstantTimeCompare([]byte(u.Password), []byte(input)) == 1
+	return bcrypt.CompareHashAndPassword([]byte(strings.TrimPrefix(u.Password, "{bcrypt}")), []byte(input)) == nil
 }
 
 // checkPassword remembers the last accepted password, as bcrypt is slow by design.
@@ -72,6 +68,8 @@ func (u *User) Validate(noPassword bool) error {
 		if _, err := bcrypt.Cost([]byte(hash)); err != nil {
 			return fmt.Errorf("invalid user %q: %w", u.Username, err)
 		}
+	} else if !noPassword {
+		return fmt.Errorf("invalid user %q: password must be a {bcrypt} hash, which 'webdav bcrypt' generates", u.Username)
 	}
 
 	if err := u.UserPermissions.Validate(); err != nil {

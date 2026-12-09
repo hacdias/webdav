@@ -32,7 +32,7 @@ type Handler struct {
 	listing     Listing
 	user        *handlerUser
 	users       map[string]*handlerUser
-	// decoyHash is checked for unknown users and plaintext passwords, so all take as long to refuse.
+	// decoyHash is checked for unknown users, so they take as long to refuse as known ones.
 	decoyHash []byte
 }
 
@@ -195,10 +195,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if !h.noPassword && !user.checkPassword(password) {
-			if h.decoyHash != nil && !strings.HasPrefix(user.Password, "{bcrypt}") {
-				_ = bcrypt.CompareHashAndPassword(h.decoyHash, []byte(password))
-			}
-
 			// Log invalid password
 			lZap.Info("invalid password", zap.String("username", username))
 			http.Error(w, "Not authorized", http.StatusUnauthorized)

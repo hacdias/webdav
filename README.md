@@ -240,22 +240,22 @@ listing:
 # below, else there will be no authentication.
 # Customize to your needs and don't forget to comment out the users you don't need.
 users:
-  # Example 'admin' user with plaintext password.
+  # Example 'admin' user. Passwords are bcrypt hashes prefixed with '{bcrypt}'.
+  # Generate a bcrypt hash with 'webdav bcrypt'.
   - username: admin
-    password: admin
+    password: "{bcrypt}$2y$10$zEP6oofmXFeHaeMfBNLnP.DO8m.H.Mwhd24/TOX2MWLxAExXi4qgi"
 
-  # Example 'john' user with bcrypt encrypted password, with custom directory.
-  # Tip: you can generate a bcrypt-encrypted password with 'webdav bcrypt', which
-  # reads the password from standard input, or htpasswd on Linux.
+  # Example 'john' user with custom directory.
   - username: john
     password: "{bcrypt}$2y$10$zEP6oofmXFeHaeMfBNLnP.DO8m.H.Mwhd24/TOX2MWLxAExXi4qgi"
     directory: /data/john
   # Example user whose details will be picked up from the environment.
+  # ENV_PASSWORD holds the '{bcrypt}' hash, not the password.
   - username: "{env}ENV_USERNAME"
     password: "{env}ENV_PASSWORD"
   # Example user with advanced control over his permissions
   - username: basic
-    password: basic
+    password: "{bcrypt}$2y$10$zEP6oofmXFeHaeMfBNLnP.DO8m.H.Mwhd24/TOX2MWLxAExXi4qgi"
     permissions: CRUD # Override default permissions.
     rules:
       # With this rule, the user CANNOT access {user directory}/some/file.
