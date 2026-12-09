@@ -252,7 +252,7 @@ users:
     password: basic
     permissions: CRUD # Override default permissions.
     rules:
-      # With this rule, the user CANNOT access {user directory}/some/files.
+      # With this rule, the user CANNOT access {user directory}/some/file.
       - path: /some/file
         permissions: none
       # With this rule, the user CAN create, read, update and delete within
@@ -279,7 +279,7 @@ users:
 
 Rules are matched against the request path after dot segments have been resolved, so `/public/../secret/file` is matched as `/secret/file`. A `path` rule is cleaned the same way, so `./secret/` means `/secret/`. The last rule that matches wins.
 
-A `path` rule is a prefix match. A rule written with a trailing slash also covers the collection it names, so `path: /secret/` applies to a request for `/secret` as well. Such a rule can only restrict that collection: acting on the collection itself also requires the permissions that apply outside the rule, since the operation takes place in the parent collection.
+A `path` rule covers the path it names and everything inside it, matching whole names: `path: /secret` covers `/secret` and `/secret/file`, but not `/secretary`. Use a `regex` such as `^/secret` to match any name that starts with it. A rule written with a trailing slash also covers the collection it names, so `path: /secret/` applies to a request for `/secret` as well. Such a rule can only restrict that collection: acting on the collection itself also requires the permissions that apply outside the rule, since the operation takes place in the parent collection.
 
 A `regex` rule is matched against the path without a trailing slash, and gets none of the above handling. In particular `regex: "^/secret/"` does **not** match a request for `/secret` or `/secret/` itself. Write `regex: "^/secret(/|$)"` if you want to cover the collection too. As the trailing slash is dropped, `regex: '\.env$'` covers `/.env/` as well.
 
