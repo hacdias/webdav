@@ -46,7 +46,7 @@ func TestConfigDefaults(t *testing.T) {
 	require.EqualValues(t, DefaultPort, cfg.Port)
 	require.EqualValues(t, DefaultPrefix, cfg.Prefix)
 	require.EqualValues(t, "console", cfg.Log.Format)
-	require.EqualValues(t, true, cfg.Log.Colors)
+	require.EqualValues(t, false, cfg.Log.Colors)
 	require.EqualValues(t, []string{"stderr"}, cfg.Log.Outputs)
 
 	dir, err := os.Getwd()
