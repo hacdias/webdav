@@ -19,3 +19,12 @@ func TestBcryptReadsStdin(t *testing.T) {
 	hash := strings.TrimSpace(out.String())
 	require.NoError(t, bcrypt.CompareHashAndPassword([]byte(hash), []byte("secret")))
 }
+
+func TestBcryptRejectsArguments(t *testing.T) {
+	var out bytes.Buffer
+	rootCmd.SetOut(&out)
+	rootCmd.SetErr(&out)
+	rootCmd.SetArgs([]string{"bcrypt", "hunter2"})
+	require.Error(t, rootCmd.Execute())
+	require.NotContains(t, out.String(), "hunter2")
+}
