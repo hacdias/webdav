@@ -474,6 +474,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set("Timeout", capLockTimeout(r.Header.Get("Timeout")))
 	}
 
+	// Upstream decodes these XML bodies into memory whole.
+	if r.Method == "PROPFIND" || r.Method == "PROPPATCH" || r.Method == "LOCK" {
+		r.Body = http.MaxBytesReader(w, r.Body, maxXMLBody)
+	}
+
 	// Runs the WebDAV.
 	handler := user.handler
 	if r.Method == "PROPFIND" {
@@ -484,6 +489,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // maxLockTimeout is the longest a lock lasts without a refresh, in seconds.
 const maxLockTimeout = 3600
+
+// maxXMLBody bounds request bodies upstream decodes as XML. Real ones are a few KB.
+const maxXMLBody = 1 << 20
 
 // capLockTimeout bounds the Timeout header of a LOCK, which upstream turns into a
 // lock that never expires when it is missing or Infinite. The grammar is case
