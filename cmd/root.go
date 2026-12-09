@@ -35,8 +35,9 @@ var rootCmd = &cobra.Command{
 	Long: `If you don't set "config", it will look for a configuration file called
 config.{json, toml, yaml, yml} in the following directories:
 
-- ./
 - /etc/webdav/
+- ./
+- the directory of the webdav binary
 
 The precedence of the configuration values are as follows:
 

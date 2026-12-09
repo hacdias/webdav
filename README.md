@@ -48,9 +48,9 @@ The equivalent Docker command to the aforementioned compose file would be as fol
 ```bash
 docker run \
   -p 6065:6065 \
-  -v ./config.yml:/config.yml:ro \
+  -v ./config.yml:/etc/webdav/config.yml:ro \
   -v ./data:/data \
-  ghcr.io/hacdias/webdav -c /config.yml
+  ghcr.io/hacdias/webdav
 ```
 
 For healthchecks, `<prefix>/__webdav__/health` answers `200 OK` to `GET` and `HEAD` without authentication. The image checks it at `http://127.0.0.1:6065/__webdav__/health`, so if you change the port or prefix, or enable TLS, override `healthcheck` with the right URL.
@@ -113,9 +113,7 @@ behind_proxy: false
 
 # The directory that will be able to be accessed by the users when connecting.
 # This directory will be used by users unless they have their own 'directory' defined.
-# By default it points to the working directory, which is / in the Docker image, so
-# set it explicitly, e.g. to /data for the compose file above. The image's working
-# directory may change in a future major version.
+# Default is the working directory, which is /data in the Docker image.
 directory: /data
 
 # Alternatively, replace 'directory' with 'directories' to expose multiple
