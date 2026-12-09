@@ -4,7 +4,7 @@ import (
 	"net"
 	"testing"
 
-	"github.com/hacdias/webdav/v6/lib"
+	"github.com/hacdias/webdav/v6/internal/lib"
 	"github.com/stretchr/testify/require"
 )
 
