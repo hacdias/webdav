@@ -92,6 +92,7 @@ func TestServerCORSPrivateNetwork(t *testing.T) {
 	srv := makeTestServer(t, `
 cors:
   enabled: true
+  allowed_origins: ['*']
   allow_private_network: true`)
 	defer srv.Close()
 
