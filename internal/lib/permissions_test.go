@@ -31,6 +31,23 @@ func TestRuleMatchesFolding(t *testing.T) {
 	require.False(t, rule.Matches("/public/x.txt", true))
 }
 
+func TestRuleMatchesWholeSegments(t *testing.T) {
+	t.Parallel()
+
+	rule := &Rule{Path: "/alice"}
+	for _, caseInsensitive := range []bool{false, true} {
+		require.True(t, rule.Matches("/alice", caseInsensitive))
+		require.True(t, rule.Matches("/alice/", caseInsensitive))
+		require.True(t, rule.Matches("/alice/x.txt", caseInsensitive))
+		require.False(t, rule.Matches("/alice-private/x.txt", caseInsensitive))
+		require.False(t, rule.Matches("/alice.bak", caseInsensitive))
+	}
+
+	require.True(t, rule.Matches("/ALICE/x.txt", true))
+	require.False(t, rule.Matches("/ALICE-private/x.txt", true))
+	require.True(t, (&Rule{Path: "/"}).Matches("/alice", false))
+}
+
 func TestRuleMatchesNormalization(t *testing.T) {
 	t.Parallel()
 

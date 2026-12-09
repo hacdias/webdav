@@ -43,10 +43,16 @@ func (r *Rule) Matches(path string, caseInsensitive bool) bool {
 	}
 
 	if caseInsensitive {
-		return strings.HasPrefix(foldPath(path), foldPath(r.Path))
+		return underPath(foldPath(path), foldPath(r.Path))
 	}
 
-	return strings.HasPrefix(path, r.Path)
+	return underPath(path, r.Path)
+}
+
+// underPath reports whether path is rule or inside it, matching whole segments
+// so that "/alice" does not cover "/alice-private".
+func underPath(path, rule string) bool {
+	return strings.HasPrefix(path, rule) && (strings.HasSuffix(rule, "/") || len(path) == len(rule) || path[len(rule)] == '/')
 }
 
 // matchesCollection checks if [Rule] names path as the collection it governs,
