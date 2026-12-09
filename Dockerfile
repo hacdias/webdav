@@ -15,6 +15,10 @@ FROM busybox:1.38-musl
 
 COPY --from=build /webdav/main /bin/webdav
 
+# Owned by the user, so a new named volume is writable.
+RUN mkdir /data && chown 1000:1000 /data
+
+USER 1000:1000
 WORKDIR /data
 
 EXPOSE 6065
