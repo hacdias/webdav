@@ -171,3 +171,17 @@ func TestRuleMatchesRegexFolding(t *testing.T) {
 	require.True(t, upper.Matches("/Secret/flag.txt", true))
 	require.False(t, upper.Matches("/public/flag.txt", true))
 }
+
+func TestRuleMatchesRegexCleanPath(t *testing.T) {
+	t.Parallel()
+
+	// A collection is matched the same with or without the trailing slash, as listings name it.
+	rule := &Rule{Regex: regexp.MustCompile("^/secret/")}
+	require.False(t, rule.Matches("/secret", false))
+	require.False(t, rule.Matches("/secret/", false))
+	require.True(t, rule.Matches("/secret/flag.txt", false))
+
+	both := &Rule{Regex: regexp.MustCompile("^/secret(/|$)")}
+	require.True(t, both.Matches("/secret", false))
+	require.True(t, both.Matches("/secret/", false))
+}
