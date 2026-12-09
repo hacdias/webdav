@@ -390,7 +390,7 @@ Both the request path and the `Destination` header must carry the prefix. A requ
 
 ### Systemd
 
-Example configuration of a [`systemd`](https://en.wikipedia.org/wiki/Systemd) service:
+Example configuration of a [`systemd`](https://en.wikipedia.org/wiki/Systemd) service. It runs as a dedicated user, created for example with `sudo useradd --system --create-home --home-dir /srv/webdav webdav`, and serves its working directory unless the configuration sets `directory`. Without `WorkingDirectory`, systemd starts services in `/`.
 
 ```conf
 [Unit]
@@ -399,7 +399,8 @@ After=network.target
 
 [Service]
 Type=simple
-User=root
+User=webdav
+WorkingDirectory=/srv/webdav
 ExecStart=/usr/bin/webdav --config /opt/webdav.yml
 Restart=on-failure
 
