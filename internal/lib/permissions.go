@@ -3,6 +3,7 @@ package lib
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -166,10 +167,15 @@ func (p *UserPermissions) Validate() error {
 		return fmt.Errorf("invalid permissions: %w", err)
 	}
 
+	// Mounts may be missing, such as a disk not plugged in.
 	if p.useDirectories || len(p.Directories) > 0 {
 		if err := (&p.Directories).Validate(); err != nil {
 			return fmt.Errorf("invalid permissions: %w", err)
 		}
+	} else if info, err := os.Stat(p.Directory); err != nil {
+		return fmt.Errorf("invalid permissions: %w", err)
+	} else if !info.IsDir() {
+		return fmt.Errorf("invalid permissions: %s is not a directory", p.Directory)
 	}
 
 	p.caseInsensitive = p.hasCaseInsensitiveBacking()

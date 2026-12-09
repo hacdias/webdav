@@ -2,6 +2,7 @@ package lib
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -104,7 +105,8 @@ func TestConfigCascade(t *testing.T) {
 	// (for example "/" becomes the current drive root on Windows).
 	rootDirectory, err := filepath.Abs("/")
 	require.NoError(t, err)
-	basicDirectory, err := filepath.Abs("/basic")
+	basic := filepath.ToSlash(t.TempDir())
+	basicDirectory, err := filepath.Abs(basic)
 	require.NoError(t, err)
 
 	check := func(t *testing.T, cfg *Config) {
@@ -144,12 +146,12 @@ users:
     password: admin
   - username: basic
     password: basic
-    directory: /basic
+    directory: %s
     permissions: R
     rules: []
     rules_behavior: overwrite`
 
-		cfg := writeAndParseConfig(t, content, ".yml")
+		cfg := writeAndParseConfig(t, fmt.Sprintf(content, basic), ".yml")
 		require.NoError(t, cfg.Validate())
 
 		check(t, cfg)
@@ -173,7 +175,7 @@ users:
 		{
 			"username": "basic",
 			"password": "basic",
-			"directory": "/basic",
+			"directory": "%s",
 			"permissions": "R",
 			"rules": [],
 			"rules_behavior": "overwrite"
@@ -181,7 +183,7 @@ users:
 	]
 }`
 
-		cfg := writeAndParseConfig(t, content, ".json")
+		cfg := writeAndParseConfig(t, fmt.Sprintf(content, basic), ".json")
 		require.NoError(t, cfg.Validate())
 
 		check(t, cfg)
@@ -203,13 +205,13 @@ password = "admin"
 [[users]]
 username = "basic"
 password = "basic"
-directory = "/basic"
+directory = "%s"
 permissions = "R"
 rules = []
 rules_behavior = "overwrite"
 `
 
-		cfg := writeAndParseConfig(t, content, ".toml")
+		cfg := writeAndParseConfig(t, fmt.Sprintf(content, basic), ".toml")
 		require.NoError(t, cfg.Validate())
 
 		check(t, cfg)
@@ -666,30 +668,44 @@ users:
 }
 
 func TestConfigEnv(t *testing.T) {
-	require.NoError(t, os.Setenv("WD_PORT", "1234"))
-	require.NoError(t, os.Setenv("WD_DEBUG", "true"))
-	require.NoError(t, os.Setenv("WD_PERMISSIONS", "CRUD"))
-	require.NoError(t, os.Setenv("WD_DIRECTORY", "/test"))
+	dir := t.TempDir()
+	t.Setenv("WD_PORT", "1234")
+	t.Setenv("WD_DEBUG", "true")
+	t.Setenv("WD_PERMISSIONS", "CRUD")
+	t.Setenv("WD_DIRECTORY", dir)
 
 	cfg, err := ParseConfig("", nil)
 	require.NoError(t, err)
 
-	expectedDirectory, err := filepath.Abs("/test")
-	require.NoError(t, err)
-
 	assert.Equal(t, 1234, cfg.Port)
-	assert.Equal(t, expectedDirectory, cfg.Directory)
+	assert.Equal(t, dir, cfg.Directory)
 	assert.Equal(t, true, cfg.Debug)
 	require.True(t, cfg.Permissions.Read)
 	require.True(t, cfg.Permissions.Create)
 	require.True(t, cfg.Permissions.Delete)
 	require.True(t, cfg.Permissions.Update)
+}
 
-	// Reset
-	require.NoError(t, os.Setenv("WD_PORT", ""))
-	require.NoError(t, os.Setenv("WD_DEBUG", ""))
-	require.NoError(t, os.Setenv("WD_PERMISSIONS", ""))
-	require.NoError(t, os.Setenv("WD_DIRECTORY", ""))
+func TestConfigDirectoryMustExist(t *testing.T) {
+	t.Parallel()
+
+	dir := filepath.ToSlash(t.TempDir())
+	missing, file := dir+"/missing", dir+"/file"
+	require.NoError(t, os.WriteFile(file, nil, 0666))
+
+	parse := func(content string) error {
+		config := filepath.Join(t.TempDir(), "config.yml")
+		require.NoError(t, os.WriteFile(config, []byte(content), 0666))
+		_, err := ParseConfig(config, nil)
+		return err
+	}
+
+	require.ErrorIs(t, parse("directory: "+missing), os.ErrNotExist)
+	require.ErrorContains(t, parse("directory: "+file), "is not a directory")
+	require.ErrorIs(t, parse("directory: "+dir+"\nusers:\n  - username: a\n    password: a\n    directory: "+missing), os.ErrNotExist)
+
+	// Mounts may be missing, such as a disk not plugged in.
+	require.NoError(t, parse("directories:\n  - "+missing))
 }
 
 func TestConfigCORSRequiresOrigins(t *testing.T) {

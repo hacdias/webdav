@@ -124,7 +124,8 @@ behind_proxy: false
 
 # The directory that will be able to be accessed by the users when connecting.
 # This directory will be used by users unless they have their own 'directory' defined.
-# Default is the working directory, which is /data in the Docker image.
+# Default is the working directory, which is /data in the Docker image. It must
+# exist, or the server does not start.
 directory: /data
 
 # Alternatively, replace 'directory' with 'directories' to expose multiple
