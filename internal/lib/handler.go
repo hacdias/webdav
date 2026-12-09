@@ -420,6 +420,27 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Keeps uploaded pages from acting with the viewer's credentials.
 	w.Header().Set("Content-Security-Policy", "sandbox")
 
+	// Excerpt from RFC4918, section 9.1:
+	//
+	//		In practice, support for infinite-depth requests MAY be disabled, due to
+	//		the performance and security concerns associated with this behavior.
+	//		Servers SHOULD treat a request without a Depth header as if a
+	//		"Depth: infinity" header was included.
+	//
+	// And from section 9.1.1:
+	//
+	//		403 Forbidden - A server MAY reject PROPFIND requests on collections with
+	//		depth header of "Infinity", in which case it SHOULD use this error with
+	//		the precondition code 'propfind-finite-depth' inside the error body.
+	if depth := r.Header.Get("Depth"); r.Method == "PROPFIND" && (depth == "" || strings.EqualFold(depth, "infinity")) {
+		if info, err := user.fs.Stat(r.Context(), req.path); err == nil && info.IsDir() {
+			w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?><D:error xmlns:D="DAV:"><D:propfind-finite-depth/></D:error>`))
+			return
+		}
+	}
+
 	// Runs the WebDAV.
 	handler := user.handler
 	if r.Method == "PROPFIND" {

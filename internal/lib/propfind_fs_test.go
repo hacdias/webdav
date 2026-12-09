@@ -73,7 +73,7 @@ func TestPropfindReusesDirectoryMetadata(t *testing.T) {
 	body := `<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>`
 	list := func() string {
 		r := httptest.NewRequest("PROPFIND", "/", strings.NewReader(body))
-		r.Header.Set("Depth", "infinity")
+		r.Header.Set("Depth", "1")
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
 		require.Equal(t, http.StatusMultiStatus, w.Code)
@@ -82,13 +82,13 @@ func TestPropfindReusesDirectoryMetadata(t *testing.T) {
 
 	first := list()
 	require.Contains(t, first, "photo.arw")
-	require.Contains(t, first, "sub/photo.jpg")
+	require.Contains(t, first, "/sub/")
 	require.NotContains(t, first, "denied.arw")
 
 	// Only the requested collection is looked up, and every entry is still opened.
 	require.Equal(t, 1, counter.stats)
 	require.Equal(t, 1, counter.fileStats)
-	require.Equal(t, 6, counter.opens)
+	require.Equal(t, 4, counter.opens)
 
 	// Nothing is kept across requests.
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "photo.arw"), []byte("changed"), 0666))
@@ -124,7 +124,7 @@ func TestPropfindMetadataMatchesUpstream(t *testing.T) {
 				`<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>`,
 				`<d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getcontenttype/><d:getetag/><d:unknown/></d:prop></d:propfind>`,
 			} {
-				for _, depth := range []string{"0", "1", "infinity"} {
+				for _, depth := range []string{"0", "1"} {
 					propfind := func(h http.Handler) *httptest.ResponseRecorder {
 						r := httptest.NewRequest("PROPFIND", "/dav/", strings.NewReader(body))
 						r.Header.Set("Depth", depth)
