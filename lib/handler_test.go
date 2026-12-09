@@ -2099,6 +2099,93 @@ users:
 	require.Equal(t, http.StatusNoContent, code)
 }
 
+// TestServerLockNamesStayInsideDirectory covers lock names built from the path
+// as sent: dot segments locked a path above the user's directory, covering
+// other users, while the file written through them went unchecked.
+func TestServerLockNamesStayInsideDirectory(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{
+		"alice/note.txt": []byte("alice"),
+		"bob/report.txt": []byte("bob"),
+	})
+
+	srv := makeTestServer(t, fmt.Sprintf(`
+permissions: none
+users:
+  - username: alice
+    password: alice
+    directory: %s
+    permissions: CRUD
+  - username: bob
+    password: bob
+    directory: %s
+    permissions: CRUD
+`, filepath.Join(dir, "alice"), filepath.Join(dir, "bob")))
+	defer srv.Close()
+
+	do := func(username, method, path string, headers map[string]string, body string) int {
+		t.Helper()
+		code, _ := doRequest(t, method, srv.URL+path, username, username, headers, body)
+		return code
+	}
+
+	// This locks alice's own root, so bob is not locked out of his.
+	require.Equal(t, http.StatusOK, do("alice", "LOCK", "/x/../../..", map[string]string{"Timeout": "Infinite"}, exclusiveWriteLock))
+	require.Equal(t, http.StatusCreated, do("bob", "PUT", "/new.txt", nil, "written"))
+
+	// A lock holds against the same file named through dot segments.
+	require.Equal(t, http.StatusOK, do("bob", "LOCK", "/report.txt", map[string]string{"Depth": "0"}, exclusiveWriteLock))
+	for _, path := range []string{"/report.txt", "/../report.txt", "/%2e%2e/report.txt"} {
+		require.Equal(t, http.StatusLocked, do("bob", "PUT", path, nil, "written"), path)
+		require.Equal(t, http.StatusLocked, do("bob", "DELETE", path, nil, ""), path)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "bob", "report.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "bob", string(data))
+}
+
+// TestServerMultiDirectoriesRootLock covers a lock on the virtual root, which
+// has no backing path and covered every user's directory.
+func TestServerMultiDirectoriesRootLock(t *testing.T) {
+	t.Parallel()
+
+	docs := makeTestDirectory(t, map[string][]byte{"a.txt": []byte("a")})
+	other := makeTestDirectory(t, map[string][]byte{"b.txt": []byte("b")})
+
+	srv := makeTestServer(t, fmt.Sprintf(`
+permissions: none
+users:
+  - username: carol
+    password: carol
+    permissions: CRUD
+    directories:
+      - name: docs
+        path: %s
+  - username: bob
+    password: bob
+    directory: %s
+    permissions: CRUD
+`, docs, other))
+	defer srv.Close()
+
+	for _, path := range []string{"/", "/docs/.."} {
+		code, _ := doRequest(t, "LOCK", srv.URL+path, "carol", "carol", nil, exclusiveWriteLock)
+		require.Equal(t, http.StatusForbidden, code, path)
+	}
+
+	code, _ := doRequest(t, "PUT", srv.URL+"/b.txt", "bob", "bob", nil, "written")
+	require.Equal(t, http.StatusCreated, code)
+
+	// A mount still locks.
+	code, _ = doRequest(t, "LOCK", srv.URL+"/docs", "carol", "carol", nil, exclusiveWriteLock)
+	require.Equal(t, http.StatusOK, code)
+
+	code, _ = doRequest(t, "PUT", srv.URL+"/docs/a.txt", "carol", "carol", nil, "written")
+	require.Equal(t, http.StatusLocked, code)
+}
+
 // TestServerMoveSubmittingSourceToken covers a MOVE that submits only the
 // source's lock token, as Windows does when saving, which failed with 412.
 func TestServerMoveSubmittingSourceToken(t *testing.T) {

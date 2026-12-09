@@ -30,8 +30,9 @@ func newLockSystem(ls webdav.LockSystem, directory string) *lockSystem {
 		resolve: func(name string) (string, error) {
 			// Lock names share a slash-separated namespace across users, even
 			// on Windows where filepath.Join would emit backslashes and break
-			// descendant-lock matching in the underlying LockSystem.
-			return path.Join(filepath.ToSlash(directory), name), nil
+			// descendant-lock matching in the underlying LockSystem. The name is
+			// cleaned as [webdav.Dir] cleans it, or dot segments climb above directory.
+			return path.Join(filepath.ToSlash(directory), cleanName(name)), nil
 		},
 		unresolve: func(root string) string {
 			if name, ok := trimDir(root, filepath.ToSlash(directory)); ok {

@@ -203,6 +203,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The virtual root has no backing path, so its lock would cover every user's.
+	if r.Method == "LOCK" && user.useDirectories && req.path == "/" {
+		lZap.Info("denied a lock on the virtual root")
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+
 	// Upstream acts on the lock a token names wherever it is, so it must cover this path.
 	if token := lockToken(r); token != "" {
 		release, err := user.handler.LockSystem.Confirm(time.Now(), req.path, "", webdav.Condition{Token: token})
