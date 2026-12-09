@@ -57,3 +57,23 @@ func TestLocalPath(t *testing.T) {
 		require.Equal(t, !windows, localPath(p), p)
 	}
 }
+
+func TestStripPrefixWholeSegments(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ path, prefix, want string }{
+		{"/dav", "/dav", ""},
+		{"/dav/x.txt", "/dav", "/x.txt"},
+		{"/dav/x.txt", "/dav/", "x.txt"},
+		{"/x.txt", "/", "x.txt"},
+	} {
+		got, err := stripPrefix(tc.path, tc.prefix)
+		require.NoError(t, err, tc.path)
+		require.Equal(t, tc.want, got, tc.path)
+	}
+
+	for _, path := range []string{"/davfoo/x.txt", "/dav.txt", "/x.txt"} {
+		_, err := stripPrefix(path, "/dav")
+		require.Error(t, err, path)
+	}
+}
