@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/go-viper/mapstructure/v2"
@@ -43,6 +44,8 @@ type Config struct {
 	CORS            CORS
 	Listing         Listing
 	Users           []User
+
+	configFile string
 }
 
 func ParseConfig(filename string, flags *pflag.FlagSet) (*Config, error) {
@@ -122,6 +125,10 @@ func ParseConfig(filename string, flags *pflag.FlagSet) (*Config, error) {
 	)), func(dc *mapstructure.DecoderConfig) { dc.ErrorUnused = true })
 	if err != nil {
 		return nil, err
+	}
+
+	if used := v.ConfigFileUsed(); used != "" {
+		cfg.configFile, _ = filepath.Abs(used)
 	}
 
 	err = applyDirectoryConfig(v, flags, &cfg.UserPermissions, "directory", "directories", nil)
@@ -236,6 +243,30 @@ func isExplicitlySet(v *viper.Viper, flags *pflag.FlagSet, key string) bool {
 
 func envKey(key string) string {
 	return "WD_" + strings.ToUpper(strings.ReplaceAll(key, ".", "_"))
+}
+
+// serves reports whether file is inside a directory served to a user.
+func (c *Config) serves(file string) bool {
+	perms := []UserPermissions{c.UserPermissions}
+	if len(c.Users) > 0 {
+		perms = nil
+		for _, u := range c.Users {
+			perms = append(perms, u.UserPermissions)
+		}
+	}
+
+	return slices.ContainsFunc(perms, func(p UserPermissions) bool {
+		if !p.useDirectories {
+			return inside(p.Directory, file)
+		}
+
+		return slices.ContainsFunc(p.Directories, func(m DirectoryMount) bool { return inside(m.Path, file) })
+	})
+}
+
+func inside(dir, file string) bool {
+	rel, err := filepath.Rel(dir, file)
+	return err == nil && filepath.IsLocal(rel)
 }
 
 func (c *Config) Validate() error {

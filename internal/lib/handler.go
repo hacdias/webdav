@@ -66,6 +66,17 @@ func NewHandler(c *Config) (http.Handler, error) {
 		zap.L().Warn("unprotected config: password check is disabled, only intended when delegating authentication to another service")
 	}
 
+	files := []string{c.configFile}
+	if c.TLS {
+		files = append(files, c.Key)
+	}
+
+	for _, file := range files {
+		if file != "" && c.serves(file) {
+			zap.L().Warn("unprotected config: file is inside a served directory, so users may read or replace it", zap.String("file", file))
+		}
+	}
+
 	if c.CORS.Enabled {
 		return cors.New(cors.Options{
 			AllowCredentials:    c.CORS.Credentials,
