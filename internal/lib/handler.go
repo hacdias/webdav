@@ -433,6 +433,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Upstream ignores If-Match and If-None-Match on PUT.
+	if r.Method == "PUT" && (r.Header.Get("If-Match") != "" || r.Header.Get("If-None-Match") != "") {
+		info, err := user.fs.Stat(r.Context(), req.path)
+		if etag, status, err := user.checkPreconditions(r, err == nil, info); err != nil {
+			if etag != "" {
+				w.Header().Set("ETag", etag)
+			}
+			http.Error(w, err.Error(), status)
+			return
+		}
+	}
+
 	// Keeps uploaded pages from acting with the viewer's credentials.
 	w.Header().Set("Content-Security-Policy", "sandbox")
 

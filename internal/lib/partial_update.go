@@ -115,7 +115,7 @@ func (u *handlerUser) handlePartialUpdate(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	etag, status, err := u.checkPartialUpdatePreconditions(r, exists, fi)
+	etag, status, err := u.checkPreconditions(r, exists, fi)
 	if err != nil {
 		if etag != "" {
 			w.Header().Set("ETag", etag)
@@ -201,7 +201,7 @@ func checkPartialUpdateContentType(contentType string) error {
 	return nil
 }
 
-func (u *handlerUser) checkPartialUpdatePreconditions(r *http.Request, exists bool, fi os.FileInfo) (etag string, status int, err error) {
+func (u *handlerUser) checkPreconditions(r *http.Request, exists bool, fi os.FileInfo) (etag string, status int, err error) {
 	ifMatch := r.Header.Get("If-Match")
 	ifNoneMatch := r.Header.Get("If-None-Match")
 	if ifMatch == "" && ifNoneMatch == "" {

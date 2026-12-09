@@ -275,6 +275,36 @@ func TestServerPutContentRangePartialUpdate(t *testing.T) {
 	require.Equal(t, "hello DAVld", string(data))
 }
 
+func TestServerPutPreconditions(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{"a.txt": []byte("old")})
+
+	srv := makeTestServer(t, fmt.Sprintf("directory: %s\npermissions: CRUD", dir))
+	defer srv.Close()
+
+	put := func(path string, headers map[string]string) int {
+		code, _ := doRequest(t, "PUT", srv.URL+path, "", "", headers, "new")
+		return code
+	}
+
+	require.Equal(t, http.StatusPreconditionFailed, put("/a.txt", map[string]string{"If-None-Match": "*"}))
+	require.Equal(t, http.StatusPreconditionFailed, put("/a.txt", map[string]string{"If-Match": `"stale"`}))
+	require.Equal(t, http.StatusPreconditionFailed, put("/b.txt", map[string]string{"If-Match": "*"}))
+
+	data, err := os.ReadFile(filepath.Join(dir, "a.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "old", string(data))
+
+	// The ETag a client was handed lets its update through.
+	resp, err := http.Head(srv.URL + "/a.txt")
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+
+	require.Equal(t, http.StatusCreated, put("/a.txt", map[string]string{"If-Match": resp.Header.Get("ETag")}))
+	require.Equal(t, http.StatusCreated, put("/c.txt", map[string]string{"If-None-Match": "*"}))
+}
+
 func TestServerPartialUpdateHidesPaths(t *testing.T) {
 	t.Parallel()
 
