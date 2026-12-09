@@ -1637,6 +1637,24 @@ users:
 	}
 }
 
+func TestServerXMLBodyLimit(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{"a.txt": []byte("a")})
+
+	srv := makeTestServer(t, fmt.Sprintf("directory: %s\npermissions: CRUD", dir))
+	defer srv.Close()
+
+	propfind := func(props int) int {
+		body := `<D:propfind xmlns:D="DAV:"><D:prop>` + strings.Repeat("<D:x/>", props) + `</D:prop></D:propfind>`
+		code, _ := doRequest(t, "PROPFIND", srv.URL+"/a.txt", "", "", map[string]string{"Depth": "0"}, body)
+		return code
+	}
+
+	require.Equal(t, http.StatusMultiStatus, propfind(1000))
+	require.Equal(t, http.StatusBadRequest, propfind(maxXMLBody/6+1))
+}
+
 func TestServerLockTimeoutCapped(t *testing.T) {
 	t.Parallel()
 
