@@ -24,8 +24,8 @@ func init() {
 	flags.StringP("address", "a", lib.DefaultAddress, "address to listen on")
 	flags.IntP("port", "p", lib.DefaultPort, "port to listen on")
 	flags.BoolP("tls", "t", lib.DefaultTLS, "enable TLS")
-	flags.String("cert", lib.DefaultCert, "path to TLS certificate")
-	flags.String("key", lib.DefaultKey, "path to TLS key")
+	flags.String("cert", "", "path to TLS certificate")
+	flags.String("key", "", "path to TLS key")
 	flags.StringP("prefix", "P", lib.DefaultPrefix, "URL path prefix")
 }
 
