@@ -75,6 +75,12 @@ func NewHandler(c *Config) (http.Handler, error) {
 	if c.Listing.Enabled {
 		files = append(files, c.Listing.HeaderFile, c.Listing.FooterFile)
 	}
+	for _, output := range c.Log.Outputs {
+		// Besides paths, log outputs can be stdout, stderr or a URL.
+		if output != "stdout" && output != "stderr" && !strings.Contains(output, "://") {
+			files = append(files, output)
+		}
+	}
 
 	for _, file := range files {
 		if file == "" {

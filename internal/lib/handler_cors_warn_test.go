@@ -61,4 +61,7 @@ func TestNewHandlerWarnsAboutServedFiles(t *testing.T) {
 	listing := config + "\nlisting:\n  header_file: " + header + "\n  footer_file: " + footer
 	require.Empty(t, warnings(other, listing))
 	require.Equal(t, []string{header}, warnings(other, listing+"\n  enabled: true"))
+
+	log := filepath.Join(served, "webdav.log")
+	require.Equal(t, []string{log}, warnings(other, config+"\nlog:\n  outputs:\n    - stderr\n    - file:///webdav.log\n    - "+log))
 }
