@@ -53,6 +53,8 @@ docker run \
   ghcr.io/hacdias/webdav
 ```
 
+The image reads its configuration from `/etc/webdav/config.yml`, and does not start without it. Passing any arguments replaces that default, so add `-c` to them if you need it.
+
 The image runs as user and group `1000`, the first regular user on most Linux systems, so the data directory must be writable by it and the configuration file readable. To run as your own user instead, add `--user $(id -u):$(id -g)`, or set `user` in the compose file.
 
 For healthchecks, `<prefix>/__webdav__/health` answers `200 OK` to `GET` and `HEAD` without authentication. The image checks it at `http://127.0.0.1:6065/__webdav__/health`, so if you change the port or prefix, or enable TLS, override `healthcheck` with the right URL.
