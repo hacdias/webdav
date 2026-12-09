@@ -53,7 +53,7 @@ func TestConfigDefaults(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, dir, cfg.Directory)
 
-	require.EqualValues(t, []string{"*"}, cfg.CORS.AllowedHosts)
+	require.EqualValues(t, []string{"*"}, cfg.CORS.AllowedOrigins)
 	require.EqualValues(t, []string{"Authorization", "Content-Type", "Content-Range", "Depth", "Destination", "If", "Lock-Token", "Overwrite", "Timeout", "Translate", "X-Update-Range"}, cfg.CORS.AllowedHeaders)
 	require.EqualValues(t, []string{"COPY", "DELETE", "GET", "HEAD", "LOCK", "MKCOL", "MOVE", "OPTIONS", "PATCH", "POST", "PROPFIND", "PROPPATCH", "PUT", "UNLOCK"}, cfg.CORS.AllowedMethods)
 	require.False(t, cfg.Listing.Enabled)
@@ -391,12 +391,12 @@ users:
 func TestConfigUserEnvOverrides(t *testing.T) {
 	t.Setenv("WD_USERS_0_PERMISSIONS", "R")
 	t.Setenv("WD_USERS_1_PERMISSIONS", "none")
-	t.Setenv("WD_USERS_1_RULESBEHAVIOR", "overwrite")
+	t.Setenv("WD_USERS_1_RULES_BEHAVIOR", "overwrite")
 
 	cfg := writeAndParseConfig(t, `
 directory: /
 permissions: CRUD
-rulesBehavior: append
+rules_behavior: append
 rules:
   - path: /secret
     permissions: none
@@ -455,13 +455,13 @@ users:
 
 func TestConfigUserEnvEmptyInherits(t *testing.T) {
 	t.Setenv("WD_USERS_0_PERMISSIONS", "")
-	t.Setenv("WD_USERS_0_RULESBEHAVIOR", "")
+	t.Setenv("WD_USERS_0_RULES_BEHAVIOR", "")
 	t.Setenv("WD_USERS_0_RULES", "")
 
 	cfg := writeAndParseConfig(t, `
 directory: /
 permissions: CRUD
-rulesBehavior: append
+rules_behavior: append
 rules:
   - path: /secret
     permissions: none
@@ -482,7 +482,7 @@ func TestConfigUserFileOverrides(t *testing.T) {
 	cfg := writeAndParseConfig(t, `
 directory: /
 permissions: CRUD
-rulesBehavior: append
+rules_behavior: append
 rules:
   - path: /secret
     permissions: none
@@ -492,7 +492,7 @@ users:
     permissions: none
   - username: overwrite
     password: overwrite
-    rulesBehavior: overwrite
+    rules_behavior: overwrite
     rules:
       - path: /mine
   - username: empty
@@ -522,7 +522,7 @@ cors:
   allow_private_network: true
   allowed_headers:
     - Depth
-  allowed_hosts:
+  allowed_origins:
     - http://localhost:8080
   allowed_methods:
     - GET
@@ -536,7 +536,7 @@ cors:
 	require.True(t, cfg.CORS.AllowPrivateNetwork)
 	require.EqualValues(t, []string{"Content-Length", "Content-Range"}, cfg.CORS.ExposedHeaders)
 	require.EqualValues(t, []string{"Depth"}, cfg.CORS.AllowedHeaders)
-	require.EqualValues(t, []string{"http://localhost:8080"}, cfg.CORS.AllowedHosts)
+	require.EqualValues(t, []string{"http://localhost:8080"}, cfg.CORS.AllowedOrigins)
 	require.EqualValues(t, []string{"GET"}, cfg.CORS.AllowedMethods)
 }
 
@@ -631,7 +631,7 @@ directory: /
 rules:
   - regex: '^.+\.js$'
   - path: /public/access/
-rulesBehavior: append
+rules_behavior: append
 
 users:
   - username: foo
