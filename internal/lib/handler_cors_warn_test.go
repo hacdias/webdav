@@ -54,4 +54,11 @@ func TestNewHandlerWarnsAboutServedFiles(t *testing.T) {
 	require.Equal(t, []string{filepath.Join(served, "config.yml")}, warnings(served, config))
 	require.Empty(t, warnings(other, config))
 	require.Equal(t, []string{filepath.Join(served, "key.pem")}, warnings(other, config+"\ntls: true\nkey: "+filepath.Join(served, "key.pem")))
+
+	header, footer := filepath.Join(served, "header.html"), filepath.Join(other, "footer.html")
+	require.NoError(t, os.WriteFile(header, []byte("<body>"), 0666))
+	require.NoError(t, os.WriteFile(footer, []byte("</body>"), 0666))
+	listing := config + "\nlisting:\n  header_file: " + header + "\n  footer_file: " + footer
+	require.Empty(t, warnings(other, listing))
+	require.Equal(t, []string{header}, warnings(other, listing+"\n  enabled: true"))
 }

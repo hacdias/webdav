@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -70,9 +71,17 @@ func NewHandler(c *Config) (http.Handler, error) {
 	if c.TLS {
 		files = append(files, c.Key)
 	}
+	if c.Listing.Enabled {
+		files = append(files, c.Listing.HeaderFile, c.Listing.FooterFile)
+	}
 
 	for _, file := range files {
-		if file != "" && c.serves(file) {
+		if file == "" {
+			continue
+		}
+
+		// The listing files are read relative to the working directory.
+		if file, err := filepath.Abs(file); err == nil && c.serves(file) {
 			zap.L().Warn("unprotected config: file is inside a served directory, so users may read or replace it", zap.String("file", file))
 		}
 	}
