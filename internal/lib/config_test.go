@@ -701,7 +701,7 @@ func TestConfigEnv(t *testing.T) {
 func TestConfigPrefixNormalized(t *testing.T) {
 	t.Parallel()
 
-	for prefix, want := range map[string]string{"dav": "/dav", "/dav/": "/dav", "/dav": "/dav", "/": "/", `""`: "/"} {
+	for prefix, want := range map[string]string{"dav": "/dav", "/dav/": "/dav", "/dav": "/dav", "/cafe\u0301/": "/café", "/": "/", `""`: "/"} {
 		cfg := writeAndParseConfig(t, "directory: /\nprefix: "+prefix, ".yml")
 		require.Equal(t, want, cfg.Prefix, prefix)
 	}

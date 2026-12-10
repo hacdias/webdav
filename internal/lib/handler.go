@@ -205,6 +205,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		lZap.Debug("user authorized", zap.String("username", username))
 	}
 
+	normalizeRequest(r)
+
 	// Convert the HTTP request into an internal request type
 	req, err := newRequest(r, h.user.handler.Prefix)
 	if err != nil {

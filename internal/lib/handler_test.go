@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/studio-b12/gowebdav"
+	"golang.org/x/text/unicode/norm"
 )
 
 func makeTestDirectory(t *testing.T, m map[string][]byte) string {
@@ -84,6 +86,89 @@ func TestServerDefaults(t *testing.T) {
 	require.ErrorContains(t, client.Rename("/foo.txt", "/file2.txt", false), "403")
 	require.ErrorContains(t, client.Copy("/foo.txt", "/file2.txt", false), "403")
 	require.ErrorContains(t, client.Write("/foo.txt", []byte("hello world 2"), 0666), "403")
+}
+
+func TestServerNormalizesDecomposedUnicodePaths(t *testing.T) {
+	t.Parallel()
+
+	const nfcName = "ヨスガノソラ"
+	nfdEscaped := url.PathEscape(norm.NFD.String(nfcName))
+
+	dir := makeTestDirectory(t, map[string][]byte{
+		nfcName + "/file.txt":   []byte("ok"),
+		nfcName + "/secret.txt": []byte("hidden"),
+	})
+
+	nfdMount := norm.NFD.String("メディア")
+	nfdRule := "/" + nfdMount + "/" + norm.NFD.String(nfcName) + "/secret.txt"
+
+	srv := makeTestServer(t, fmt.Sprintf(`
+prefix: /dav
+permissions: CRUD
+directories:
+  - name: %q
+    path: %q
+rules:
+  - path: %q
+    permissions: none
+`, nfdMount, dir, nfdRule))
+	defer srv.Close()
+
+	base := srv.URL + "/dav/" + url.PathEscape(nfdMount) + "/" + nfdEscaped
+
+	// GET via NFD mount and path reads the NFC file while NFD rules still deny.
+	resp, err := http.Get(base + "/file.txt")
+	require.NoError(t, err)
+	data, err := io.ReadAll(resp.Body)
+	require.NoError(t, resp.Body.Close())
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, []byte("ok"), data)
+
+	resp, err = http.Get(base + "/secret.txt")
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+
+	// PUT and MOVE with NFD paths store NFC names on disk and honor tagged NFD If headers.
+	createdNFD := url.PathEscape(norm.NFD.String("パフェ.txt"))
+	movedNFD := url.PathEscape(norm.NFD.String("ポエム.txt"))
+
+	const lockBody = `<?xml version="1.0" encoding="utf-8"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>`
+	lockReq, err := http.NewRequest("LOCK", base+"/"+createdNFD, strings.NewReader(lockBody))
+	require.NoError(t, err)
+	lockResp, err := http.DefaultClient.Do(lockReq)
+	require.NoError(t, err)
+	require.NoError(t, lockResp.Body.Close())
+	require.Equal(t, http.StatusCreated, lockResp.StatusCode)
+	lockToken := lockResp.Header.Get("Lock-Token")
+	require.NotEmpty(t, lockToken)
+
+	putReq, err := http.NewRequest(http.MethodPut, base+"/"+createdNFD, strings.NewReader("created"))
+	require.NoError(t, err)
+	putReq.Header.Set("If", "<"+base+"/"+createdNFD+"> ("+lockToken+")")
+	putResp, err := http.DefaultClient.Do(putReq)
+	require.NoError(t, err)
+	require.NoError(t, putResp.Body.Close())
+	require.Equal(t, http.StatusCreated, putResp.StatusCode)
+
+	moveReq, err := http.NewRequest("MOVE", base+"/"+createdNFD, nil)
+	require.NoError(t, err)
+	moveReq.Header.Set("Destination", base+"/"+movedNFD)
+	moveReq.Header.Set("If", "<"+base+"/"+createdNFD+"> ("+lockToken+")")
+	moveResp, err := http.DefaultClient.Do(moveReq)
+	require.NoError(t, err)
+	require.NoError(t, moveResp.Body.Close())
+	require.Equal(t, http.StatusCreated, moveResp.StatusCode)
+
+	entries, err := os.ReadDir(filepath.Join(dir, nfcName))
+	require.NoError(t, err)
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+		require.True(t, norm.NFC.IsNormalString(entry.Name()), entry.Name())
+	}
+	require.Contains(t, names, "ポエム.txt")
 }
 
 func TestServerCORSConditionalPut(t *testing.T) {

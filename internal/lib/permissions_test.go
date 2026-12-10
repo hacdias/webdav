@@ -62,6 +62,11 @@ func TestRuleMatchesNormalization(t *testing.T) {
 	// folding has to normalize or the rule is evaded by retyping it.
 	require.True(t, rule.Matches(nfd+"flag.txt", true))
 	require.False(t, rule.Matches(nfd+"flag.txt", false))
+
+	// Validate cleans a decomposed rule path to NFC, matching normalized requests.
+	decomposedRule := &Rule{Path: nfd}
+	require.NoError(t, decomposedRule.Validate())
+	require.True(t, decomposedRule.Matches(nfc+"flag.txt", false))
 }
 
 func TestRuleMatchesCollectionFolding(t *testing.T) {

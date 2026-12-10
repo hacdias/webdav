@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 type Rule struct {
@@ -231,6 +233,7 @@ func (d *DirectoryMounts) Validate() error {
 		if mount.Name == "" {
 			mount.Name = filepath.Base(path)
 		}
+		mount.Name = norm.NFC.String(mount.Name)
 
 		if !validDirectoryMountName(mount.Name) {
 			return fmt.Errorf("invalid directories: invalid mount name %q", mount.Name)

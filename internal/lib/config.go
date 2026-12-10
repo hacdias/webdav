@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -308,8 +307,8 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	// Request paths are rooted and matched in whole segments, so the prefix is too.
-	c.Prefix = path.Join("/", c.Prefix)
+	// Request paths are rooted, normalized to NFC and matched in whole segments, so the prefix is too.
+	c.Prefix = cleanName(c.Prefix)
 
 	// A boolean arrives as "1" or "0", since the field is weakly typed.
 	switch strings.ToLower(c.HSTS) {

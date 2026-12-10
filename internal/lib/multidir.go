@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"golang.org/x/net/webdav"
+	"golang.org/x/text/unicode/norm"
 )
 
 var _ webdav.FileSystem = multiDir{}
@@ -268,6 +269,7 @@ func (d DirectoryMount) filePath(name string) string {
 }
 
 func cleanName(name string) string {
+	name = norm.NFC.String(name)
 	if name == "" || !strings.HasPrefix(name, "/") {
 		name = "/" + name
 	}
