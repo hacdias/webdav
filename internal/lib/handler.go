@@ -439,6 +439,29 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Upstream ignores If-Match and If-None-Match on PUT.
+	preconditionsHold := func() bool {
+		if r.Header.Get("If-Match") == "" && r.Header.Get("If-None-Match") == "" {
+			return true
+		}
+
+		info, err := user.fs.Stat(r.Context(), req.path)
+		if etag, status, err := user.checkPreconditions(r, err == nil, info); err != nil {
+			if etag != "" {
+				w.Header().Set("ETag", etag)
+			}
+			http.Error(w, err.Error(), status)
+			return false
+		}
+
+		return true
+	}
+
+	// Checked before the body too, so a refused upload need not be sent.
+	if r.Method == "PUT" && !preconditionsHold() {
+		return
+	}
+
 	if r.Method == http.MethodPut && r.Body != http.NoBody {
 		// Upstream truncates the destination before reading the request body.
 		body, err := os.CreateTemp("", "webdav-put-*")
@@ -452,8 +475,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = os.Remove(body.Name())
 		}()
 
-		n, err := io.Copy(body, r.Body)
-		if errors.Is(err, io.ErrUnexpectedEOF) || (err == nil && r.ContentLength >= 0 && n != r.ContentLength) {
+		_, err = io.Copy(body, r.Body)
+		// Writes to body fail with [os.PathError], so anything else is the client's.
+		if err != nil && !errors.As(err, new(*os.PathError)) {
+			lZap.Debug("incomplete PUT body", zap.Error(err))
 			http.Error(w, "incomplete PUT body", http.StatusBadRequest)
 			return
 		}
@@ -472,16 +497,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-	}
 
-	// Upstream ignores If-Match and If-None-Match on PUT.
-	if r.Method == "PUT" && (r.Header.Get("If-Match") != "" || r.Header.Get("If-None-Match") != "") {
-		info, err := user.fs.Stat(r.Context(), req.path)
-		if etag, status, err := user.checkPreconditions(r, err == nil, info); err != nil {
-			if etag != "" {
-				w.Header().Set("ETag", etag)
-			}
-			http.Error(w, err.Error(), status)
+		if !preconditionsHold() {
 			return
 		}
 	}

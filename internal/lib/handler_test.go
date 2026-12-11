@@ -334,6 +334,64 @@ func TestServerInterruptedPut(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
 }
 
+func TestServerPutTargetCreatedElsewhere(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, permissions, header string
+		// during creates the target while the body is in flight, rather than before the request.
+		during bool
+		status int
+	}{
+		{"If-None-Match before", "CRUD", "If-None-Match: *\r\n", false, http.StatusPreconditionFailed},
+		{"If-None-Match during", "CRUD", "If-None-Match: *\r\n", true, http.StatusPreconditionFailed},
+		{"create only during", "CR", "", true, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := makeTestDirectory(t, map[string][]byte{})
+			srv := makeTestServer(t, "directory: "+dir+"\npermissions: "+tc.permissions)
+			defer srv.Close()
+
+			create := func() {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("theirs"), 0o644))
+			}
+			if !tc.during {
+				create()
+			}
+
+			conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+			require.NoError(t, err)
+			defer func() { _ = conn.Close() }()
+			require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+			br := bufio.NewReader(conn)
+
+			// The server answers 100 Continue once the handler reads the body, so
+			// a refusal before it spares the client sending the body.
+			_, err = fmt.Fprintf(conn, "PUT /a.txt HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nExpect: 100-continue\r\n%s\r\n", tc.header)
+			require.NoError(t, err)
+			resp, err := http.ReadResponse(br, nil)
+			require.NoError(t, err)
+
+			if tc.during {
+				require.Equal(t, http.StatusContinue, resp.StatusCode)
+				create()
+				_, err = conn.Write([]byte("new"))
+				require.NoError(t, err)
+				resp, err = http.ReadResponse(br, nil)
+				require.NoError(t, err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			require.Equal(t, tc.status, resp.StatusCode)
+
+			data, err := os.ReadFile(filepath.Join(dir, "a.txt"))
+			require.NoError(t, err)
+			require.Equal(t, "theirs", string(data))
+		})
+	}
+}
+
 func TestServerPutPreconditions(t *testing.T) {
 	t.Parallel()
 
