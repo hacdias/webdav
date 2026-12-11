@@ -67,6 +67,10 @@ the log.
 --name webdav \
 ```
 
+### Uploads
+
+A `PUT` is written to a temporary file first, and copied over the target only once the whole body has arrived, so an interrupted upload leaves the existing file intact. The temporary directory, `$TMPDIR` or `/tmp` (`%TMP%` on Windows), needs room for every upload in progress. It is often smaller than the data disk: some distributions keep `/tmp` in memory, and in the container it is not on a volume. Point `TMPDIR` at a directory outside the served ones, or mount a volume on `/tmp`.
+
 ### Partial updates
 
 This server supports partial file updates compatible with SabreDAV's `PATCH` extension. This is not an official WebDAV specification. Requests must use the `application/x-sabredav-partialupdate` content type, include `Content-Length`, and provide the target range in `X-Update-Range`.
