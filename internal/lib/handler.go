@@ -2,6 +2,8 @@ package lib
 
 import (
 	"crypto/sha256"
+	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path"
@@ -435,6 +437,41 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "PATCH" || (r.Method == "PUT" && r.Header.Get("Content-Range") != "") {
 		user.handlePartialUpdate(w, r, req.path)
 		return
+	}
+
+	if r.Method == http.MethodPut && r.Body != http.NoBody {
+		// Upstream truncates the destination before reading the request body.
+		body, err := os.CreateTemp("", "webdav-put-*")
+		if err != nil {
+			lZap.Error("could not stage PUT body", zap.Error(err))
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+			return
+		}
+		defer func() {
+			_ = body.Close()
+			_ = os.Remove(body.Name())
+		}()
+
+		n, err := io.Copy(body, r.Body)
+		if errors.Is(err, io.ErrUnexpectedEOF) || (err == nil && r.ContentLength >= 0 && n != r.ContentLength) {
+			http.Error(w, "incomplete PUT body", http.StatusBadRequest)
+			return
+		}
+		if err == nil {
+			_, err = body.Seek(0, io.SeekStart)
+		}
+		if err != nil {
+			lZap.Error("could not stage PUT body", zap.Error(err))
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+			return
+		}
+		r.Body = body
+
+		// The destination may have been created or removed while reading the body.
+		if !user.Allowed(req, fileExists) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 	}
 
 	// Upstream ignores If-Match and If-None-Match on PUT.

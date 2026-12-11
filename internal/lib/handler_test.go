@@ -1,8 +1,10 @@
 package lib
 
 import (
+	"bufio"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/studio-b12/gowebdav"
@@ -302,6 +305,33 @@ func TestServerPutContentRangePartialUpdate(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(dir, "foo.txt"))
 	require.NoError(t, err)
 	require.Equal(t, "hello DAVld", string(data))
+}
+
+func TestServerInterruptedPut(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{"foo.txt": []byte("original contents")})
+	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
+	defer srv.Close()
+
+	addr := srv.Listener.Addr().(*net.TCPAddr)
+	conn, err := net.DialTCP("tcp", nil, addr)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+
+	_, err = fmt.Fprintf(conn, "PUT /foo.txt HTTP/1.1\r\nHost: %s\r\nContent-Length: 1000\r\n\r\npartial", addr)
+	require.NoError(t, err)
+	require.NoError(t, conn.CloseWrite())
+
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	data, err := os.ReadFile(filepath.Join(dir, "foo.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "original contents", string(data))
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
 }
 
 func TestServerPutPreconditions(t *testing.T) {
