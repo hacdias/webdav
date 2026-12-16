@@ -70,7 +70,7 @@ func (u *handlerUser) handleOptions(w http.ResponseWriter, r *http.Request, reqP
 	w.WriteHeader(http.StatusOK)
 }
 
-func (u *handlerUser) handlePartialUpdate(w http.ResponseWriter, r *http.Request, reqPath string) {
+func (u *handlerUser) handlePartialUpdate(w http.ResponseWriter, r *http.Request, reqPath string, lockSystem webdav.LockSystem) {
 	contentRange := r.Header.Get("Content-Range")
 	isContentRangePut := r.Method == "PUT" && contentRange != ""
 
@@ -96,7 +96,7 @@ func (u *handlerUser) handlePartialUpdate(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	release, status, err := u.confirmPartialUpdateLocks(r, reqPath)
+	release, status, err := u.confirmPartialUpdateLocks(r, reqPath, lockSystem)
 	if err != nil {
 		http.Error(w, err.Error(), status)
 		return
@@ -359,11 +359,11 @@ func spoolBoundedBody(body io.Reader, expected int64) (io.Reader, func(), error)
 // confirmPartialUpdateLocks mirrors the unexported confirmLocks helper from
 // golang.org/x/net/webdav so that partial updates honor WebDAV locks the same
 // way regular PUT requests do. Keep it in sync if the upstream behavior changes.
-func (u *handlerUser) confirmPartialUpdateLocks(r *http.Request, src string) (release func(), status int, err error) {
+func (u *handlerUser) confirmPartialUpdateLocks(r *http.Request, src string, lockSystem webdav.LockSystem) (release func(), status int, err error) {
 	hdr := r.Header.Get("If")
 	if hdr == "" {
 		now := time.Now()
-		token, err := u.handler.LockSystem.Create(now, webdav.LockDetails{
+		token, err := lockSystem.Create(now, webdav.LockDetails{
 			Root:      src,
 			Duration:  -1,
 			ZeroDepth: true,
@@ -375,7 +375,7 @@ func (u *handlerUser) confirmPartialUpdateLocks(r *http.Request, src string) (re
 			return nil, http.StatusInternalServerError, err
 		}
 		return func() {
-			_ = u.handler.LockSystem.Unlock(now, token)
+			_ = lockSystem.Unlock(now, token)
 		}, 0, nil
 	}
 
@@ -400,10 +400,10 @@ func (u *handlerUser) confirmPartialUpdateLocks(r *http.Request, src string) (re
 				return nil, http.StatusNotFound, err
 			}
 			if lsrc == "" {
-				lsrc = src
+				lsrc = "/"
 			}
 		}
-		release, err = u.handler.LockSystem.Confirm(time.Now(), lsrc, "", l.conditions...)
+		release, err = lockSystem.Confirm(time.Now(), lsrc, "", l.conditions...)
 		if errors.Is(err, webdav.ErrConfirmationFailed) {
 			continue
 		}
