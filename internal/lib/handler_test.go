@@ -2876,3 +2876,376 @@ func TestGetRealRemoteIP(t *testing.T) {
 	require.Equal(t, "1.2.3.4", ip(true, "6.6.6.6, 1.2.3.4"))
 	require.Equal(t, "1.2.3.4", ip(true, "6.6.6.6", "1.2.3.4"))
 }
+
+// TestServerFolderOperationsRespectDescendantLocks covers deleting, moving, or
+// overwriting a folder while one of its members is locked.
+func TestServerFolderOperationsRespectDescendantLocks(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{
+		"d/f.txt":   []byte("locked"),
+		"src/a.txt": []byte("source"),
+	})
+
+	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
+	defer srv.Close()
+
+	lock := func(path, depth string) string {
+		t.Helper()
+		headers := map[string]string{"Content-Type": "application/xml"}
+		if depth != "" {
+			headers["Depth"] = depth
+		}
+		code, body := doRequest(t, "LOCK", srv.URL+path, "", "", headers, exclusiveWriteLock)
+		require.Equal(t, http.StatusOK, code)
+		_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
+		token, _, _ = strings.Cut(token, "</D:href>")
+		require.NotEmpty(t, token)
+		return token
+	}
+
+	childToken := lock("/d/f.txt", "0")
+
+	// DELETE and MOVE on the parent folder conflict with the child lock.
+	code, _ := doRequest(t, "DELETE", srv.URL+"/d", "", "", nil, "")
+	require.Equal(t, http.StatusLocked, code)
+	require.FileExists(t, filepath.Join(dir, "d", "f.txt"))
+
+	code, _ = doRequest(t, "MOVE", srv.URL+"/d", "", "", map[string]string{
+		"Destination": srv.URL + "/moved",
+		"Overwrite":   "T",
+	}, "")
+	require.Equal(t, http.StatusLocked, code)
+	require.FileExists(t, filepath.Join(dir, "d", "f.txt"))
+
+	// Overwriting a collection with a locked descendant via MOVE or COPY also conflicts.
+	code, _ = doRequest(t, "MOVE", srv.URL+"/src", "", "", map[string]string{
+		"Destination": srv.URL + "/d",
+		"Overwrite":   "T",
+	}, "")
+	require.Equal(t, http.StatusLocked, code)
+	require.FileExists(t, filepath.Join(dir, "d", "f.txt"))
+
+	code, _ = doRequest(t, "COPY", srv.URL+"/src", "", "", map[string]string{
+		"Destination": srv.URL + "/d",
+		"Overwrite":   "T",
+	}, "")
+	require.Equal(t, http.StatusLocked, code)
+	require.FileExists(t, filepath.Join(dir, "d", "f.txt"))
+
+	// Copying FROM a folder with a locked descendant to a fresh destination still works.
+	code, _ = doRequest(t, "COPY", srv.URL+"/d", "", "", map[string]string{
+		"Destination": srv.URL + "/copied",
+	}, "")
+	require.Equal(t, http.StatusCreated, code)
+
+	// Overwrite: F does not delete the destination collection, so upstream reports 412.
+	code, _ = doRequest(t, "COPY", srv.URL+"/src", "", "", map[string]string{
+		"Destination": srv.URL + "/d",
+		"Overwrite":   "F",
+	}, "")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+	require.FileExists(t, filepath.Join(dir, "d", "f.txt"))
+
+	// A Depth: 0 lock on the folder does not authorize deleting a locked descendant.
+	dirToken := lock("/d", "0")
+	code, _ = doRequest(t, "DELETE", srv.URL+"/d", "", "", map[string]string{
+		"If": "(<" + dirToken + ">)",
+	}, "")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+	require.FileExists(t, filepath.Join(dir, "d", "f.txt"))
+
+	// Once the descendant lock is released, DELETE with the folder lock succeeds.
+	code, _ = doRequest(t, "UNLOCK", srv.URL+"/d/f.txt", "", "", map[string]string{
+		"Lock-Token": "<" + childToken + ">",
+	}, "")
+	require.Equal(t, http.StatusNoContent, code)
+
+	code, _ = doRequest(t, "DELETE", srv.URL+"/d", "", "", map[string]string{
+		"If": "(<" + dirToken + ">)",
+	}, "")
+	require.Equal(t, http.StatusNoContent, code)
+	require.NoDirExists(t, filepath.Join(dir, "d"))
+
+	// Moving a folder with its own Depth: infinity lock token succeeds.
+	srcToken := lock("/src", "infinity")
+	code, _ = doRequest(t, "MOVE", srv.URL+"/src", "", "", map[string]string{
+		"Destination": srv.URL + "/src-moved",
+		"If":          "(<" + srcToken + ">)",
+	}, "")
+	require.Equal(t, http.StatusCreated, code)
+	require.FileExists(t, filepath.Join(dir, "src-moved", "a.txt"))
+}
+
+// TestServerLockCaseFolding covers case and Unicode normalization folding of
+// lock names when a user's directory is case-insensitive.
+func TestServerLockCaseFolding(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{
+		"Doc.txt":       []byte("doc"),
+		"caf\u00e9.txt": []byte("cafe"),
+		"Dir/f.txt":     []byte("nested"),
+	})
+
+	cfg := writeAndParseConfig(t, "directory: "+dir+"\npermissions: CRUD", ".yml")
+	require.NoError(t, cfg.Validate())
+	// Force case-insensitive folding so this runs identically on Linux ext4 too.
+	cfg.caseInsensitive = true
+
+	handler, err := NewHandler(cfg)
+	require.NoError(t, err)
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	lock := func(path string) string {
+		t.Helper()
+		code, body := doRequest(t, "LOCK", srv.URL+path, "", "", map[string]string{
+			"Depth":        "0",
+			"Content-Type": "application/xml",
+		}, exclusiveWriteLock)
+		require.Equal(t, http.StatusOK, code)
+		_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
+		token, _, _ = strings.Cut(token, "</D:href>")
+		require.NotEmpty(t, token)
+		return token
+	}
+
+	docToken := lock("/Doc.txt")
+
+	code, _ := doRequest(t, "PUT", srv.URL+"/doc.txt", "", "", nil, "updated")
+	require.Equal(t, http.StatusLocked, code)
+
+	code, _ = doRequest(t, "DELETE", srv.URL+"/DOC.TXT", "", "", nil, "")
+	require.Equal(t, http.StatusLocked, code)
+
+	// Refresh unresolves cleanly without leaking the backing directory.
+	code, body := doRequest(t, "LOCK", srv.URL+"/doc.txt", "", "", map[string]string{
+		"If": "(<" + docToken + ">)",
+	}, "")
+	require.Equal(t, http.StatusOK, code)
+	require.Contains(t, body, "<D:lockroot><D:href>/doc.txt</D:href></D:lockroot>")
+
+	// Submitting the lock token under a differently cased path succeeds.
+	code, _ = doRequest(t, "PUT", srv.URL+"/doc.txt", "", "", map[string]string{
+		"If": "(<" + docToken + ">)",
+	}, "updated")
+	require.Equal(t, http.StatusCreated, code)
+
+	// NFC lock blocks NFD write.
+	cafeToken := lock("/caf\u00e9.txt")
+	code, _ = doRequest(t, "PUT", srv.URL+"/cafe\u0301.txt", "", "", nil, "nfd")
+	require.Equal(t, http.StatusLocked, code)
+
+	code, _ = doRequest(t, "PUT", srv.URL+"/cafe\u0301.txt", "", "", map[string]string{
+		"If": "(<" + cafeToken + ">)",
+	}, "nfd")
+	require.Equal(t, http.StatusCreated, code)
+
+	// Case-folded descendant lock blocks deleting the parent folder under another case.
+	_ = lock("/Dir/f.txt")
+	code, _ = doRequest(t, "DELETE", srv.URL+"/dir", "", "", nil, "")
+	require.Equal(t, http.StatusLocked, code)
+}
+
+// TestServerIfHeaderTagMustCoverTarget covers tagged If headers naming another
+// locked resource being rejected when the request target itself is locked.
+func TestServerIfHeaderTagMustCoverTarget(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{
+		"a.txt":        []byte("hello world"),
+		"b.txt":        []byte("other"),
+		"unlocked.txt": []byte("free"),
+	})
+
+	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
+	defer srv.Close()
+
+	lock := func(path string) string {
+		t.Helper()
+		code, body := doRequest(t, "LOCK", srv.URL+path, "", "", map[string]string{
+			"Depth":        "0",
+			"Content-Type": "application/xml",
+		}, exclusiveWriteLock)
+		require.Equal(t, http.StatusOK, code)
+		_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
+		token, _, _ = strings.Cut(token, "</D:href>")
+		require.NotEmpty(t, token)
+		return token
+	}
+
+	aToken := lock("/a.txt")
+	bToken := lock("/b.txt")
+	otherTagIf := fmt.Sprintf("<%s/b.txt> (<%s>)", srv.URL, bToken)
+	ownTagIf := fmt.Sprintf("<%s/a.txt> (<%s>)", srv.URL, aToken)
+
+	// PUT, DELETE, PATCH, partial PUT, and MOVE on locked /a.txt must not pass with /b.txt's tag.
+	code, _ := doRequest(t, "PUT", srv.URL+"/a.txt", "", "", map[string]string{"If": otherTagIf}, "hijacked")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	code, _ = doRequest(t, "DELETE", srv.URL+"/a.txt", "", "", map[string]string{"If": otherTagIf}, "")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	code, _ = doRequest(t, "PATCH", srv.URL+"/a.txt", "", "", map[string]string{
+		"Content-Type":   partialUpdateContentType,
+		"X-Update-Range": "bytes=6-8",
+		"If":             otherTagIf,
+	}, "BAD")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	code, _ = doRequest(t, "PUT", srv.URL+"/a.txt", "", "", map[string]string{
+		"Content-Range": "bytes 6-8/*",
+		"If":            otherTagIf,
+	}, "BAD")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	code, _ = doRequest(t, "MOVE", srv.URL+"/a.txt", "", "", map[string]string{
+		"Destination": srv.URL + "/moved.txt",
+		"If":          otherTagIf,
+	}, "")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	// A negated condition must not bypass a lock either.
+	code, _ = doRequest(t, "PUT", srv.URL+"/a.txt", "", "", map[string]string{
+		"If": fmt.Sprintf("(Not <%s>)", aToken),
+	}, "hijacked")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	data, err := os.ReadFile(filepath.Join(dir, "a.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "hello world", string(data))
+
+	// A tagged If header for /b.txt still works on an unlocked target, and fails with a wrong token.
+	code, _ = doRequest(t, "PUT", srv.URL+"/unlocked.txt", "", "", map[string]string{"If": otherTagIf}, "ok")
+	require.Equal(t, http.StatusCreated, code)
+
+	code, _ = doRequest(t, "PUT", srv.URL+"/unlocked.txt", "", "", map[string]string{
+		"If": fmt.Sprintf("<%s/b.txt> (<%s>)", srv.URL, aToken),
+	}, "bad")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	// Tagging the unlocked root must not bypass locks on a child (PATCH, PUT, COPY)
+	// nor succeed with a bogus token on an unlocked file.
+	rootTagWithAToken := fmt.Sprintf("<%s/> (<%s>)", srv.URL, aToken)
+	code, _ = doRequest(t, "PATCH", srv.URL+"/a.txt", "", "", map[string]string{
+		"Content-Type":   partialUpdateContentType,
+		"X-Update-Range": "bytes=6-8",
+		"If":             rootTagWithAToken,
+	}, "BAD")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	code, _ = doRequest(t, "PUT", srv.URL+"/a.txt", "", "", map[string]string{"If": rootTagWithAToken}, "hijacked")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	code, _ = doRequest(t, "COPY", srv.URL+"/unlocked.txt", "", "", map[string]string{
+		"Destination": srv.URL + "/a.txt",
+		"Overwrite":   "T",
+		"If":          rootTagWithAToken,
+	}, "")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	code, _ = doRequest(t, "PUT", srv.URL+"/unlocked.txt", "", "", map[string]string{
+		"If": fmt.Sprintf("<%s/> (<bogus>)", srv.URL),
+	}, "bad")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	// Using /a.txt's own tagged token succeeds for PATCH and PUT.
+	code, _ = doRequest(t, "PATCH", srv.URL+"/a.txt", "", "", map[string]string{
+		"Content-Type":   partialUpdateContentType,
+		"X-Update-Range": "bytes=6-8",
+		"If":             ownTagIf,
+	}, "DAV")
+	require.Equal(t, http.StatusNoContent, code)
+
+	code, _ = doRequest(t, "PUT", srv.URL+"/a.txt", "", "", map[string]string{"If": ownTagIf}, "updated")
+	require.Equal(t, http.StatusCreated, code)
+}
+
+// TestServerLockTokenOwnership covers RFC 4918 section 6.4: another user must
+// not be able to unlock, refresh, or write through a lock created by a
+// different principal.
+func TestServerLockTokenOwnership(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{
+		"shared.txt": []byte("hello world"),
+	})
+
+	srv := makeTestServer(t, fmt.Sprintf(`
+directory: %s
+permissions: none
+users:
+  - username: alice
+    password: '{bcrypt}$2a$04$fFj3eM3V9dDE/2R7.Luc9OMDuO0YCjS6VtKxVujY21MwGJ3UMhss2'
+    permissions: CRUD
+  - username: bob
+    password: '{bcrypt}$2a$04$LH8Pc1ZiUB9Uw6SrCGlwROE1YjuXnug4CLvfuCkejfLGtrhDNo8K.'
+    permissions: CRUD
+`, dir))
+	defer srv.Close()
+
+	code, body := doRequest(t, "LOCK", srv.URL+"/shared.txt", "alice", "alice", map[string]string{
+		"Depth":        "0",
+		"Content-Type": "application/xml",
+	}, exclusiveWriteLock)
+	require.Equal(t, http.StatusOK, code)
+	_, aliceToken, _ := strings.Cut(body, "<D:locktoken><D:href>")
+	aliceToken, _, _ = strings.Cut(aliceToken, "</D:href>")
+	require.NotEmpty(t, aliceToken)
+
+	// Bob cannot unlock, refresh, or write through Alice's lock token.
+	code, _ = doRequest(t, "UNLOCK", srv.URL+"/shared.txt", "bob", "bob", map[string]string{
+		"Lock-Token": "<" + aliceToken + ">",
+	}, "")
+	require.Equal(t, http.StatusConflict, code)
+
+	code, _ = doRequest(t, "LOCK", srv.URL+"/shared.txt", "bob", "bob", map[string]string{
+		"If": "(<" + aliceToken + ">)",
+	}, "")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	for _, ifHeader := range []string{
+		"(<" + aliceToken + ">)",
+		fmt.Sprintf("<%s/shared.txt> (<%s>)", srv.URL, aliceToken),
+	} {
+		code, _ = doRequest(t, "PUT", srv.URL+"/shared.txt", "bob", "bob", map[string]string{"If": ifHeader}, "bob")
+		require.Equal(t, http.StatusPreconditionFailed, code, ifHeader)
+
+		code, _ = doRequest(t, "DELETE", srv.URL+"/shared.txt", "bob", "bob", map[string]string{"If": ifHeader}, "")
+		require.Equal(t, http.StatusPreconditionFailed, code, ifHeader)
+
+		code, _ = doRequest(t, "PATCH", srv.URL+"/shared.txt", "bob", "bob", map[string]string{
+			"Content-Type":   partialUpdateContentType,
+			"X-Update-Range": "bytes=6-8",
+			"If":             ifHeader,
+		}, "BOB")
+		require.Equal(t, http.StatusPreconditionFailed, code, ifHeader)
+
+		code, _ = doRequest(t, "MOVE", srv.URL+"/shared.txt", "bob", "bob", map[string]string{
+			"Destination": srv.URL + "/stolen.txt",
+			"If":          ifHeader,
+		}, "")
+		require.Equal(t, http.StatusPreconditionFailed, code, ifHeader)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "shared.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "hello world", string(data))
+
+	// Alice can still write through, refresh, and unlock her own lock.
+	code, _ = doRequest(t, "PUT", srv.URL+"/shared.txt", "alice", "alice", map[string]string{
+		"If": "(<" + aliceToken + ">)",
+	}, "alice")
+	require.Equal(t, http.StatusCreated, code)
+
+	code, _ = doRequest(t, "LOCK", srv.URL+"/shared.txt", "alice", "alice", map[string]string{
+		"If": "(<" + aliceToken + ">)",
+	}, "")
+	require.Equal(t, http.StatusOK, code)
+
+	code, _ = doRequest(t, "UNLOCK", srv.URL+"/shared.txt", "alice", "alice", map[string]string{
+		"Lock-Token": "<" + aliceToken + ">",
+	}, "")
+	require.Equal(t, http.StatusNoContent, code)
+}

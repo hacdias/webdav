@@ -39,7 +39,7 @@ type Handler struct {
 }
 
 func NewHandler(c *Config) (http.Handler, error) {
-	ls := webdav.NewMemLS()
+	ls := newLockStore(webdav.NewMemLS())
 
 	logFunc := func(r *http.Request, err error) {
 		lZap := getRequestLogger(r, c.BehindProxy)
@@ -114,12 +114,12 @@ func NewHandler(c *Config) (http.Handler, error) {
 
 // newHandlerUser prepares a user for serving, keeping the unwrapped file system
 // alongside the handler.
-func newHandlerUser(u User, c *Config, ls webdav.LockSystem, logFunc func(*http.Request, error)) *handlerUser {
+func newHandlerUser(u User, c *Config, ls *lockStore, logFunc func(*http.Request, error)) *handlerUser {
 	fs := permissionsFS{fs: buildFileSystem(u.UserPermissions, c.NoSniff), perms: u.UserPermissions}
 
 	return &handlerUser{
 		User:    u,
-		handler: buildWebdavHandler(u.UserPermissions, fs, c.Prefix, ls, logFunc),
+		handler: buildWebdavHandler(u, fs, c.Prefix, ls, logFunc),
 		fs:      fs,
 	}
 }
@@ -141,18 +141,18 @@ func buildFileSystem(p UserPermissions, noSniff bool) webdav.FileSystem {
 	}
 }
 
-// buildWebdavHandler creates the [webdav.Handler] for a set of user permissions.
-func buildWebdavHandler(p UserPermissions, fs permissionsFS, prefix string, ls webdav.LockSystem, logFunc func(*http.Request, error)) webdav.Handler {
+// buildWebdavHandler creates the [webdav.Handler] for a user.
+func buildWebdavHandler(u User, fs permissionsFS, prefix string, ls *lockStore, logFunc func(*http.Request, error)) webdav.Handler {
 	h := webdav.Handler{
 		Prefix:     prefix,
 		Logger:     logFunc,
 		FileSystem: fs,
 	}
 
-	if p.useDirectories {
-		h.LockSystem = newMultiDirLockSystem(ls, p.Directories)
+	if u.useDirectories {
+		h.LockSystem = newMultiDirLockSystem(ls, u.Directories, u.Username, u.caseInsensitive)
 	} else {
-		h.LockSystem = newLockSystem(ls, p.Directory)
+		h.LockSystem = newLockSystem(ls, u.Directory, u.Username, u.caseInsensitive)
 	}
 
 	return h
@@ -238,8 +238,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Upstream acts on the lock a token names wherever it is, so it must cover this path.
-	if token := lockToken(r); token != "" {
-		release, err := user.handler.LockSystem.Confirm(time.Now(), req.path, "", webdav.Condition{Token: token})
+	if cond, ok := lockCondition(r); ok {
+		release, err := user.handler.LockSystem.Confirm(time.Now(), req.path, "", cond)
 		if err != nil {
 			// What upstream answers when no such lock exists.
 			status := http.StatusConflict
@@ -314,9 +314,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// but removing a collection takes everything under it. Nothing writes to
 	// those descendants, they are only destroyed, so authorize the destination
 	// the way DELETE on that collection would be.
+	dstIsDir := false
 	if (r.Method == "MOVE" || r.Method == "COPY") && req.destination != "" {
 		info, err := user.fs.Stat(r.Context(), req.destination)
 		if err == nil && info.IsDir() {
+			dstIsDir = true
 			deletable := func(p Permissions) bool { return p.Delete }
 
 			// allowedThroughout reaches descendants only, and the destination
@@ -434,8 +436,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	handler := user.handler
+	if ls, ok := handler.LockSystem.(*lockSystem); ok {
+		handler.LockSystem = ls.forRequest(r, req, dstIsDir)
+	}
+
 	if r.Method == "PATCH" || (r.Method == "PUT" && r.Header.Get("Content-Range") != "") {
-		user.handlePartialUpdate(w, r, req.path)
+		user.handlePartialUpdate(w, r, req.path, handler.LockSystem)
 		return
 	}
 
@@ -538,7 +545,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Runs the WebDAV.
-	handler := user.handler
 	if r.Method == "PROPFIND" {
 		handler.FileSystem = propfindFS{FileSystem: handler.FileSystem, infos: map[string]os.FileInfo{}}
 	}
@@ -601,17 +607,21 @@ func getRealRemoteIP(r *http.Request, behindProxy bool) string {
 	return r.RemoteAddr
 }
 
-// lockToken returns the token an UNLOCK or a LOCK refresh names, as upstream reads it.
-func lockToken(r *http.Request) string {
+// lockCondition returns the lock condition an UNLOCK or a LOCK refresh names,
+// as upstream reads it.
+func lockCondition(r *http.Request) (webdav.Condition, bool) {
 	switch {
 	case r.Method == "UNLOCK":
-		return strings.TrimSuffix(strings.TrimPrefix(r.Header.Get("Lock-Token"), "<"), ">")
-	case r.Method == "LOCK" && r.ContentLength <= 0:
-		if lists, ok := parsePartialIfHeader(r.Header.Get("If")); ok && len(lists) == 1 && len(lists[0].conditions) == 1 {
-			return lists[0].conditions[0].Token
+		token := strings.TrimSuffix(strings.TrimPrefix(r.Header.Get("Lock-Token"), "<"), ">")
+		if token != "" {
+			return webdav.Condition{Token: token}, true
+		}
+	case r.Method == "LOCK" && r.ContentLength == 0:
+		if lists, ok := parsePartialIfHeader(r.Header.Get("If")); ok && len(lists) == 1 && len(lists[0].conditions) == 1 && lists[0].conditions[0].Token != "" {
+			return lists[0].conditions[0], true
 		}
 	}
-	return ""
+	return webdav.Condition{}, false
 }
 
 type responseWriterNoBody struct {
