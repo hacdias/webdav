@@ -180,6 +180,7 @@ func TestRuleMatchesRegexFolding(t *testing.T) {
 	t.Parallel()
 
 	rule := &Rule{Regex: regexp.MustCompile("^/secret/")}
+	require.NoError(t, rule.Validate())
 
 	require.True(t, rule.Matches("/secret/flag.txt", false))
 	require.False(t, rule.Matches("/SECRET/flag.txt", false))
@@ -188,10 +189,13 @@ func TestRuleMatchesRegexFolding(t *testing.T) {
 	// cover both or it denies nothing.
 	require.True(t, rule.Matches("/SECRET/flag.txt", true))
 
-	// A pattern written with upper case still relies on the path as written, so
-	// folding never takes a match away.
+	// A pattern written with upper case has to match the other spellings too.
 	upper := &Rule{Regex: regexp.MustCompile("^/Secret/")}
-	require.True(t, upper.Matches("/Secret/flag.txt", true))
+	require.NoError(t, upper.Validate())
+	require.False(t, upper.Matches("/secret/flag.txt", false))
+	for _, path := range []string{"/Secret/flag.txt", "/secret/flag.txt", "/SECRET/flag.txt"} {
+		require.True(t, upper.Matches(path, true), path)
+	}
 	require.False(t, upper.Matches("/public/flag.txt", true))
 }
 

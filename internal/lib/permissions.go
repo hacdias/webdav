@@ -13,6 +13,8 @@ type Rule struct {
 	Permissions Permissions
 	Path        string
 	Regex       *regexp.Regexp
+
+	foldRegex *regexp.Regexp
 }
 
 func (r *Rule) Validate() error {
@@ -29,18 +31,30 @@ func (r *Rule) Validate() error {
 		r.Path = cleanPath(r.Path)
 	}
 
+	// Folding the path alone cannot match a pattern written with upper case.
+	if r.Regex != nil {
+		var err error
+		if r.foldRegex, err = regexp.Compile("(?i)" + r.Regex.String()); err != nil {
+			return fmt.Errorf("invalid rule: %w", err)
+		}
+	}
+
 	return nil
 }
 
 // Matches checks if [Rule] matches the given path. When caseInsensitive is set
 // the backing file system ignores case, so this must too. A regex is matched
-// without the trailing slash the file system drops, as listings do, and is tried
-// against the folded path as well, which only widens it to spellings naming the
-// same file.
+// without the trailing slash the file system drops, as listings do. Ignoring
+// case it is also tried against the folded path, which only widens it to
+// spellings naming the same file.
 func (r *Rule) Matches(path string, caseInsensitive bool) bool {
 	if r.Regex != nil {
 		path = cleanName(path)
-		return r.Regex.MatchString(path) || caseInsensitive && r.Regex.MatchString(foldPath(path))
+		if caseInsensitive {
+			return r.foldRegex.MatchString(path) || r.foldRegex.MatchString(foldPath(path))
+		}
+
+		return r.Regex.MatchString(path)
 	}
 
 	if caseInsensitive {
