@@ -1,7 +1,7 @@
 package lib
 
 import (
-	"path"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -31,6 +31,26 @@ func TestLockSystemRootLockProtectsDescendants(t *testing.T) {
 		ZeroDepth: true,
 	})
 	require.ErrorIs(t, err, webdav.ErrLocked)
+}
+
+// expectedLockKey is the lock key the contract promises for name under dir:
+// each element folds when the directory holding it resolves names regardless
+// of case.
+func expectedLockKey(dir, name string) string {
+	return expectedLockPath(filepath.Join(dir, name))
+}
+
+func expectedLockPath(p string) string {
+	cur := filepath.Clean(p)
+	parent := filepath.Dir(cur)
+	if parent == cur {
+		return filepath.ToSlash(cur)
+	}
+	base := filepath.Base(cur)
+	if caseInsensitiveFS(parent) {
+		base = foldPath(base)
+	}
+	return filepath.ToSlash(filepath.Join(expectedLockPath(parent), base))
 }
 
 func TestLockSystemSharesLocksAcrossNestedUserDirectories(t *testing.T) {
@@ -63,8 +83,7 @@ func TestLockSystemSharesLocksAcrossNestedUserDirectories(t *testing.T) {
 	// nests under the parent's root lock rather than diverging on Windows.
 	key, err := child.resolve("/file.txt")
 	require.NoError(t, err)
-	// The key folds when the backing resolves names regardless of case.
-	require.Equal(t, foldFor(childDirectory)(path.Join(filepath.ToSlash(childDirectory), "file.txt")), key)
+	require.Equal(t, expectedLockKey(childDirectory, "file.txt"), key)
 }
 
 func TestMultiDirLockSystemUsesSlashSeparatedKeys(t *testing.T) {
@@ -75,7 +94,7 @@ func TestMultiDirLockSystemUsesSlashSeparatedKeys(t *testing.T) {
 
 	key, err := locks.resolve("/docs/report.txt")
 	require.NoError(t, err)
-	require.Equal(t, foldFor(mounts[0].Path)(path.Join(filepath.ToSlash(mounts[0].Path), "report.txt")), key)
+	require.Equal(t, expectedLockKey(mounts[0].Path, "report.txt"), key)
 	require.NotContains(t, key, "\\")
 }
 
@@ -193,6 +212,82 @@ func TestLockSystemKeepsCaseOnSensitiveDirectory(t *testing.T) {
 	// A different spelling names a different file, which stays lockable.
 	_, err = locks.Create(now, webdav.LockDetails{Root: "/doc.txt", Duration: time.Minute, ZeroDepth: true})
 	require.NoError(t, err)
+}
+
+func TestLockSystemFoldsMissingDirectoryLikeItsParent(t *testing.T) {
+	t.Parallel()
+
+	parent := t.TempDir()
+	child := filepath.Join(parent, "child")
+	locks := newLockSystem(webdav.NewMemLS(), child, "", newLockOwners())
+
+	key, err := locks.resolve("/file.txt")
+	require.NoError(t, err)
+	require.Equal(t, expectedLockKey(child, "file.txt"), key)
+}
+
+func TestLockSystemFoldsBackingPathIndependentlyOfRoot(t *testing.T) {
+	t.Parallel()
+
+	shared := webdav.NewMemLS()
+	owners := newLockOwners()
+	dir := t.TempDir()
+	child := filepath.Join(dir, "child")
+
+	// The same backing path is reached from a parent root and from its own
+	// root, and one of them is not created until after the locks were built.
+	fromParent := newLockSystem(shared, dir, "alice", owners)
+	fromChild := newLockSystem(shared, child, "bob", owners)
+	require.NoError(t, os.MkdirAll(filepath.Join(child, "sub"), 0o755))
+
+	parentKey, err := fromParent.resolve("/child/sub/Doc.txt")
+	require.NoError(t, err)
+	childKey, err := fromChild.resolve("/sub/Doc.txt")
+	require.NoError(t, err)
+	require.Equal(t, parentKey, childKey)
+}
+
+func TestLockSystemClaimsFallbackHoldToken(t *testing.T) {
+	t.Parallel()
+
+	ls := webdav.NewMemLS()
+	owners := newLockOwners()
+	dir := t.TempDir()
+	alice := newLockSystem(ls, dir, "alice", owners)
+	bob := newLockSystem(ls, dir, "bob", owners)
+	now := time.Now()
+
+	token, err := alice.Create(now, webdav.LockDetails{Root: "/src.txt", Duration: time.Minute})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, alice.Unlock(time.Now(), token))
+	})
+
+	// A MOVE that submits only the source's token holds the unlocked
+	// destination with a temporary lock while it runs.
+	release, err := alice.Confirm(now, "/src.txt", "/dst.txt", webdav.Condition{Token: token})
+	require.NoError(t, err)
+
+	owners.mu.Lock()
+	var hold string
+	for candidate, owner := range owners.owners {
+		if candidate != token && owner == "alice" {
+			hold = candidate
+		}
+	}
+	owners.mu.Unlock()
+	require.NotEmpty(t, hold)
+	require.ErrorIs(t, bob.Unlock(now, hold), webdav.ErrForbidden)
+	_, err = bob.Confirm(now, "/dst.txt", "", webdav.Condition{Token: hold})
+	require.ErrorIs(t, err, webdav.ErrConfirmationFailed)
+	_, err = bob.Refresh(now, hold, time.Minute)
+	require.ErrorIs(t, err, webdav.ErrNoSuchLock)
+
+	release()
+
+	// Releasing the hold through its owner also dropped the claim.
+	_, ok := owners.owner(hold)
+	require.False(t, ok)
 }
 
 func TestLockSystemTokenOwnership(t *testing.T) {

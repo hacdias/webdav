@@ -2,6 +2,7 @@ package lib
 
 import (
 	"errors"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -58,10 +59,66 @@ func (o *lockOwners) owner(token string) (string, bool) {
 	return username, ok
 }
 
+// foldCache turns a resolved backing path into a lock key. An element folds
+// when the directory holding it resolves names regardless of case, so every
+// lockSystem sharing a [webdav.LockSystem] derives the same key for the same
+// backing path, whichever configured root it was resolved from. Directories
+// are probed once, and only an existing directory's answer is kept: a
+// directory that does not exist yet may turn out either way.
+type foldCache struct {
+	mu   sync.Mutex
+	dirs map[string]bool
+}
+
+func newFoldCache() *foldCache {
+	return &foldCache{dirs: map[string]bool{}}
+}
+
+func (c *foldCache) insensitive(dir string) bool {
+	c.mu.Lock()
+	insensitive, ok := c.dirs[dir]
+	c.mu.Unlock()
+	if ok {
+		return insensitive
+	}
+
+	insensitive = caseInsensitiveFS(dir)
+	if _, err := os.Stat(dir); err == nil {
+		c.mu.Lock()
+		c.dirs[dir] = insensitive
+		c.mu.Unlock()
+	}
+	return insensitive
+}
+
+// key returns the lock key for the slash-separated backing path p.
+func (c *foldCache) key(p string) string {
+	cur := filepath.Clean(filepath.FromSlash(p))
+	var elements []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		name := filepath.Base(cur)
+		if c.insensitive(parent) {
+			name = foldPath(name)
+		}
+		elements = append(elements, name)
+		cur = parent
+	}
+
+	for i, j := 0, len(elements)-1; i < j; i, j = i+1, j-1 {
+		elements[i], elements[j] = elements[j], elements[i]
+	}
+	return filepath.ToSlash(filepath.Join(append([]string{cur}, elements...)...))
+}
+
 // newLockSystem returns a lockSystem for a single-directory user, resolving
 // names relative to directory.
 func newLockSystem(ls webdav.LockSystem, directory, username string, owners *lockOwners) *lockSystem {
-	fold := foldFor(directory)
+	folds := newFoldCache()
+	dir := filepath.ToSlash(directory)
 
 	return &lockSystem{
 		LockSystem: ls,
@@ -72,12 +129,12 @@ func newLockSystem(ls webdav.LockSystem, directory, username string, owners *loc
 			// on Windows where filepath.Join would emit backslashes and break
 			// descendant-lock matching in the underlying LockSystem. The name is
 			// cleaned as [webdav.Dir] cleans it, or dot segments climb above directory.
-			return fold(path.Join(filepath.ToSlash(directory), cleanName(name))), nil
+			return folds.key(path.Join(dir, cleanName(name))), nil
 		},
 		unresolve: func(root string) string {
-			// Both sides fold, as resolve stored the root folded, so a lock
-			// created as /Doc.txt reports its folded name on a refresh.
-			if name, ok := trimDir(fold(root), fold(filepath.ToSlash(directory))); ok {
+			// resolve stores the key folded, so a lock created as /Doc.txt
+			// reports its folded name on a refresh.
+			if name, ok := trimDir(root, folds.key(dir)); ok {
 				return name
 			}
 			return "/"
@@ -88,12 +145,7 @@ func newLockSystem(ls webdav.LockSystem, directory, username string, owners *loc
 // newMultiDirLockSystem returns a lockSystem for a multi-directory user,
 // resolving names against the real backing path of each mount.
 func newMultiDirLockSystem(ls webdav.LockSystem, mounts DirectoryMounts, username string, owners *lockOwners) *lockSystem {
-	// Mounts may sit on volumes that differ in sensitivity, so each folds on
-	// its own, probed once instead of on every request.
-	folds := make(map[string]func(string) string, len(mounts))
-	for _, mount := range mounts {
-		folds[mount.Name] = foldFor(mount.Path)
-	}
+	folds := newFoldCache()
 
 	return &lockSystem{
 		LockSystem: ls,
@@ -111,29 +163,18 @@ func newMultiDirLockSystem(ls webdav.LockSystem, mounts DirectoryMounts, usernam
 
 			// filePath returns an OS-native path for real file operations; the
 			// lock namespace must stay slash-separated so descendant locks match
-			// on Windows. The key folds whole, so users naming the same backing
-			// directory by different spellings still share its locks.
-			return folds[mount.Name](filepath.ToSlash(mount.filePath(rest))), nil
+			// on Windows.
+			return folds.key(filepath.ToSlash(mount.filePath(rest))), nil
 		},
 		unresolve: func(root string) string {
 			for _, mount := range mounts {
-				fold := folds[mount.Name]
-				if name, ok := trimDir(fold(root), fold(filepath.ToSlash(mount.Path))); ok {
+				if name, ok := trimDir(root, folds.key(filepath.ToSlash(mount.Path))); ok {
 					return path.Join("/", mount.Name, name)
 				}
 			}
 			return "/"
 		},
 	}
-}
-
-// foldFor returns how names fold for a backing directory: foldPath when it
-// resolves names regardless of case, otherwise identity.
-func foldFor(dir string) func(string) string {
-	if caseInsensitiveFS(dir) {
-		return foldPath
-	}
-	return func(p string) string { return p }
 }
 
 // trimDir returns p as a rooted path within dir, reporting whether it is in dir.
@@ -194,6 +235,9 @@ func (l *lockSystem) Confirm(now time.Time, name0, name1 string, conditions ...w
 		releaseSource()
 		return nil, webdav.ErrConfirmationFailed
 	}
+	// The hold is a lock like any other: claim it so another user cannot
+	// unlock it or write through it while the request is in flight.
+	l.owners.claim(token, l.username)
 
 	return func() {
 		_ = l.Unlock(now, token)
