@@ -639,13 +639,6 @@ func TestServerPartialUpdateETagPreconditions(t *testing.T) {
 func TestServerPartialUpdateHonorsLocks(t *testing.T) {
 	t.Parallel()
 
-	const createLockBody = `<?xml version="1.0" encoding="utf-8" ?>
-		<D:lockinfo xmlns:D='DAV:'>
-			<D:lockscope><D:exclusive/></D:lockscope>
-			<D:locktype><D:write/></D:locktype>
-			<D:owner>test</D:owner>
-		</D:lockinfo>`
-
 	testCases := []struct {
 		name     string
 		lockPath string
@@ -672,35 +665,20 @@ func TestServerPartialUpdateHonorsLocks(t *testing.T) {
 			})
 			srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
 
-			req, err := http.NewRequest("LOCK", srv.URL+tc.lockPath, strings.NewReader(createLockBody))
-			require.NoError(t, err)
-			req.Header.Set("Content-Type", "application/xml")
-			req.Header.Set("Depth", tc.depth)
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			defer func() { _ = resp.Body.Close() }()
-			_, _ = io.Copy(io.Discard, resp.Body)
-			require.Equal(t, http.StatusOK, resp.StatusCode)
-			lockToken := resp.Header.Get("Lock-Token")
+			token := doLock(t, srv.URL+tc.lockPath, "", tc.depth)
 
-			req, err = http.NewRequest("PATCH", srv.URL+"/foo.txt", strings.NewReader("DAV"))
-			require.NoError(t, err)
-			req.Header.Set("Content-Type", partialUpdateContentType)
-			req.Header.Set("X-Update-Range", "bytes=6-8")
-			resp, err = http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			defer func() { _ = resp.Body.Close() }()
-			require.Equal(t, 423, resp.StatusCode)
+			code, _ := doRequest(t, "PATCH", srv.URL+"/foo.txt", "", "", map[string]string{
+				"Content-Type":   partialUpdateContentType,
+				"X-Update-Range": "bytes=6-8",
+			}, "DAV")
+			require.Equal(t, http.StatusLocked, code)
 
-			req, err = http.NewRequest("PATCH", srv.URL+"/foo.txt", strings.NewReader("DAV"))
-			require.NoError(t, err)
-			req.Header.Set("Content-Type", partialUpdateContentType)
-			req.Header.Set("X-Update-Range", "bytes=6-8")
-			req.Header.Set("If", fmt.Sprintf("<%s%s> (%s)", srv.URL, tc.ifPath, lockToken))
-			resp, err = http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			defer func() { _ = resp.Body.Close() }()
-			require.Equal(t, http.StatusNoContent, resp.StatusCode)
+			code, _ = doRequest(t, "PATCH", srv.URL+"/foo.txt", "", "", map[string]string{
+				"Content-Type":   partialUpdateContentType,
+				"X-Update-Range": "bytes=6-8",
+				"If":             fmt.Sprintf("<%s%s> (<%s>)", srv.URL, tc.ifPath, token),
+			}, "DAV")
+			require.Equal(t, http.StatusNoContent, code)
 
 			data, err := os.ReadFile(filepath.Join(dir, "foo.txt"))
 			require.NoError(t, err)
@@ -1619,6 +1597,19 @@ const exclusiveWriteLock = `<?xml version="1.0" encoding="utf-8" ?>
   <D:owner>tester</D:owner>
 </D:lockinfo>`
 
+// doLock takes an exclusive write lock on url and returns its token.
+func doLock(t *testing.T, url, username, depth string) string {
+	t.Helper()
+
+	code, body := doRequest(t, "LOCK", url, username, username, map[string]string{"Depth": depth}, exclusiveWriteLock)
+	require.Equal(t, http.StatusOK, code)
+
+	_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
+	token, _, _ = strings.Cut(token, "</D:href>")
+	require.NotEmpty(t, token)
+	return token
+}
+
 // TestServerRulesShadowedCollection covers a broader rule shadowing one that
 // names a collection: resolving "/data/secret" through "/data/" would skip the
 // deny rule, leaving the collection listable, relocatable and removable.
@@ -1863,14 +1854,9 @@ rules:
 		require.Equal(t, http.StatusForbidden, code, depth)
 	}
 
-	code, body = doRequest(t, "LOCK", srv.URL+"/secret", "", "", map[string]string{"Depth": "0"}, exclusiveWriteLock)
-	require.Equal(t, http.StatusOK, code)
+	token := doLock(t, srv.URL+"/secret", "", "0")
 
 	// A refresh has no body and no Depth, and keeps the scope the lock has.
-	_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
-	token, _, _ = strings.Cut(token, "</D:href>")
-	require.NotEmpty(t, token)
-
 	code, _ = doRequest(t, "LOCK", srv.URL+"/secret", "", "", map[string]string{"If": "(<" + token + ">)"}, "")
 	require.Equal(t, http.StatusOK, code)
 
@@ -2243,13 +2229,9 @@ func TestServerLockTokenMustCoverPath(t *testing.T) {
 
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
 
-	code, body := doRequest(t, "LOCK", srv.URL+"/a.txt", "", "", map[string]string{"Depth": "0"}, exclusiveWriteLock)
-	require.Equal(t, http.StatusOK, code)
-	_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
-	token, _, _ = strings.Cut(token, "</D:href>")
-	require.NotEmpty(t, token)
+	token := doLock(t, srv.URL+"/a.txt", "", "0")
 
-	code, _ = doRequest(t, "LOCK", srv.URL+"/b.txt", "", "", map[string]string{"If": "(<" + token + ">)"}, "")
+	code, _ := doRequest(t, "LOCK", srv.URL+"/b.txt", "", "", map[string]string{"If": "(<" + token + ">)"}, "")
 	require.Equal(t, http.StatusPreconditionFailed, code)
 
 	code, _ = doRequest(t, "UNLOCK", srv.URL+"/b.txt", "", "", map[string]string{"Lock-Token": "<" + token + ">"}, "")
@@ -2272,21 +2254,7 @@ func TestServerFolderOperationsRespectDescendantLocks(t *testing.T) {
 
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
 
-	lock := func(path, depth string) string {
-		t.Helper()
-		headers := map[string]string{"Content-Type": "application/xml"}
-		if depth != "" {
-			headers["Depth"] = depth
-		}
-		code, body := doRequest(t, "LOCK", srv.URL+path, "", "", headers, exclusiveWriteLock)
-		require.Equal(t, http.StatusOK, code)
-		_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
-		token, _, _ = strings.Cut(token, "</D:href>")
-		require.NotEmpty(t, token)
-		return token
-	}
-
-	childToken := lock("/d/f.txt", "0")
+	childToken := doLock(t, srv.URL+"/d/f.txt", "", "0")
 
 	// DELETE and MOVE on the parent folder conflict with the child lock.
 	code, _ := doRequest(t, "DELETE", srv.URL+"/d", "", "", nil, "")
@@ -2330,7 +2298,7 @@ func TestServerFolderOperationsRespectDescendantLocks(t *testing.T) {
 	require.FileExists(t, filepath.Join(dir, "d", "f.txt"))
 
 	// A Depth: 0 lock on the folder does not authorize deleting a locked descendant.
-	dirToken := lock("/d", "0")
+	dirToken := doLock(t, srv.URL+"/d", "", "0")
 	code, _ = doRequest(t, "DELETE", srv.URL+"/d", "", "", map[string]string{
 		"If": "(<" + dirToken + ">)",
 	}, "")
@@ -2350,7 +2318,7 @@ func TestServerFolderOperationsRespectDescendantLocks(t *testing.T) {
 	require.NoDirExists(t, filepath.Join(dir, "d"))
 
 	// Moving a folder with its own Depth: infinity lock token succeeds.
-	srcToken := lock("/src", "infinity")
+	srcToken := doLock(t, srv.URL+"/src", "", "infinity")
 	code, _ = doRequest(t, "MOVE", srv.URL+"/src", "", "", map[string]string{
 		"Destination": srv.URL + "/src-moved",
 		"If":          "(<" + srcToken + ">)",
@@ -2376,15 +2344,7 @@ func TestServerIfTokensAcrossLists(t *testing.T) {
 	// Returns a tagged list submitting the token of a new lock on path.
 	lock := func(path string) string {
 		t.Helper()
-		code, body := doRequest(t, "LOCK", srv.URL+path, "", "", map[string]string{
-			"Depth":        "0",
-			"Content-Type": "application/xml",
-		}, exclusiveWriteLock)
-		require.Equal(t, http.StatusOK, code)
-		_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
-		token, _, _ = strings.Cut(token, "</D:href>")
-		require.NotEmpty(t, token)
-		return fmt.Sprintf("<%s%s> (<%s>) ", srv.URL, path, token)
+		return fmt.Sprintf("<%s%s> (<%s>) ", srv.URL, path, doLock(t, srv.URL+path, "", "0"))
 	}
 
 	code, _ := doRequest(t, "MOVE", srv.URL+"/src.txt", "", "", map[string]string{
@@ -2412,21 +2372,8 @@ func TestServerIfHeaderTagMustCoverTarget(t *testing.T) {
 
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
 
-	lock := func(path string) string {
-		t.Helper()
-		code, body := doRequest(t, "LOCK", srv.URL+path, "", "", map[string]string{
-			"Depth":        "0",
-			"Content-Type": "application/xml",
-		}, exclusiveWriteLock)
-		require.Equal(t, http.StatusOK, code)
-		_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
-		token, _, _ = strings.Cut(token, "</D:href>")
-		require.NotEmpty(t, token)
-		return token
-	}
-
-	aToken := lock("/a.txt")
-	bToken := lock("/b.txt")
+	aToken := doLock(t, srv.URL+"/a.txt", "", "0")
+	bToken := doLock(t, srv.URL+"/b.txt", "", "0")
 	otherTagIf := fmt.Sprintf("<%s/b.txt> (<%s>)", srv.URL, bToken)
 	ownTagIf := fmt.Sprintf("<%s/a.txt> (<%s>)", srv.URL, aToken)
 
@@ -2531,17 +2478,10 @@ users:
     permissions: CRUD
 `, dir))
 
-	code, body := doRequest(t, "LOCK", srv.URL+"/shared.txt", "alice", "alice", map[string]string{
-		"Depth":        "0",
-		"Content-Type": "application/xml",
-	}, exclusiveWriteLock)
-	require.Equal(t, http.StatusOK, code)
-	_, aliceToken, _ := strings.Cut(body, "<D:locktoken><D:href>")
-	aliceToken, _, _ = strings.Cut(aliceToken, "</D:href>")
-	require.NotEmpty(t, aliceToken)
+	aliceToken := doLock(t, srv.URL+"/shared.txt", "alice", "0")
 
 	// Bob cannot unlock, refresh, or write through Alice's lock token, even negated.
-	code, _ = doRequest(t, "UNLOCK", srv.URL+"/shared.txt", "bob", "bob", map[string]string{
+	code, _ := doRequest(t, "UNLOCK", srv.URL+"/shared.txt", "bob", "bob", map[string]string{
 		"Lock-Token": "<" + aliceToken + ">",
 	}, "")
 	require.Equal(t, http.StatusConflict, code)
@@ -2694,15 +2634,6 @@ func TestServerMoveSubmittingSourceToken(t *testing.T) {
 
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
 
-	lock := func(path string) string {
-		t.Helper()
-		code, body := doRequest(t, "LOCK", srv.URL+path, "", "", map[string]string{"Depth": "0"}, exclusiveWriteLock)
-		require.Equal(t, http.StatusOK, code)
-		_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
-		token, _, _ = strings.Cut(token, "</D:href>")
-		return token
-	}
-
 	move := func(token string) int {
 		t.Helper()
 		code, _ := doRequest(t, "MOVE", srv.URL+"/tmp.txt", "", "", map[string]string{
@@ -2713,10 +2644,10 @@ func TestServerMoveSubmittingSourceToken(t *testing.T) {
 		return code
 	}
 
-	source := lock("/tmp.txt")
+	source := doLock(t, srv.URL+"/tmp.txt", "", "0")
 
 	// A destination locked by someone else still refuses it.
-	other := lock("/original.txt")
+	other := doLock(t, srv.URL+"/original.txt", "", "0")
 	require.Equal(t, http.StatusPreconditionFailed, move(source))
 
 	data, err := os.ReadFile(filepath.Join(dir, "original.txt"))
@@ -2733,7 +2664,7 @@ func TestServerMoveSubmittingSourceToken(t *testing.T) {
 	require.Equal(t, "new", string(data))
 
 	// The destination is not left locked.
-	lock("/original.txt")
+	doLock(t, srv.URL+"/original.txt", "", "0")
 }
 
 // TestServerDestinationIsSource covers a destination naming the source itself,
@@ -3196,20 +3127,7 @@ func TestServerLockFoldsNames(t *testing.T) {
 
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
 
-	lock := func(path string) string {
-		t.Helper()
-		code, body := doRequest(t, "LOCK", srv.URL+path, "", "", map[string]string{
-			"Depth":        "0",
-			"Content-Type": "application/xml",
-		}, exclusiveWriteLock)
-		require.Equal(t, http.StatusOK, code)
-		_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
-		token, _, _ = strings.Cut(token, "</D:href>")
-		require.NotEmpty(t, token)
-		return token
-	}
-
-	docToken := lock("/Doc.txt")
+	docToken := doLock(t, srv.URL+"/Doc.txt", "", "0")
 
 	code, _ := doRequest(t, "PUT", srv.URL+"/doc.txt", "", "", nil, "updated")
 	require.Equal(t, http.StatusLocked, code)
@@ -3229,7 +3147,7 @@ func TestServerLockFoldsNames(t *testing.T) {
 	}, "updated")
 	require.Equal(t, http.StatusCreated, code)
 
-	cafeToken := lock("/caf\u00e9.txt")
+	cafeToken := doLock(t, srv.URL+"/caf\u00e9.txt", "", "0")
 	code, _ = doRequest(t, "PUT", srv.URL+"/cafe\u0301.txt", "", "", nil, "nfd")
 	require.Equal(t, http.StatusLocked, code)
 
@@ -3245,7 +3163,7 @@ func TestServerLockFoldsNames(t *testing.T) {
 	require.NotEqual(t, http.StatusLocked, code)
 
 	// A lock inside a folder blocks deleting it under another case.
-	_ = lock("/Dir/f.txt")
+	doLock(t, srv.URL+"/Dir/f.txt", "", "0")
 	code, _ = doRequest(t, "DELETE", srv.URL+"/dir", "", "", nil, "")
 	require.Equal(t, http.StatusLocked, code)
 }
