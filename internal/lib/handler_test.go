@@ -2,6 +2,7 @@ package lib
 
 import (
 	"bufio"
+	"cmp"
 	"fmt"
 	"io"
 	"net"
@@ -194,62 +195,78 @@ func TestServerPartialUpdateOptions(t *testing.T) {
 	require.Equal(t, partialUpdateContentType, resp.Header.Get("Accept-Patch"))
 }
 
-func TestServerPatchPartialUpdate(t *testing.T) {
+func TestServerPartialUpdate(t *testing.T) {
 	t.Parallel()
 
-	testCases := []struct {
-		name        string
-		initialData string
-		body        string
-		updateRange string
-		wantData    string
-	}{{
-		name:        "start",
-		initialData: "hello world",
-		body:        "DAV",
-		updateRange: "bytes=6-",
-		wantData:    "hello DAVld",
-	}, {
-		name:        "suffix",
-		initialData: "hello world",
-		body:        "DAV",
-		updateRange: "bytes=-5",
-		wantData:    "hello DAVld",
-	}, {
-		name:        "append",
-		initialData: "hello",
-		body:        " world",
-		updateRange: "append",
-		wantData:    "hello world",
-	}, {
-		name:        "suffix_zero",
-		initialData: "hello",
-		body:        " world",
-		updateRange: "bytes=-0",
-		wantData:    "hello world",
-	}}
+	// rng is X-Update-Range for PATCH and Content-Range for PUT. An empty want
+	// expects the file unchanged, and {etag} in ifValue is the file's ETag.
+	for _, tc := range []struct {
+		name, method, path, initial, body, rng string
+		chunked                                bool
+		ifHeader, ifValue                      string
+		status                                 int
+		want                                   string
+	}{
+		{name: "start", method: "PATCH", body: "DAV", rng: "bytes=6-", status: http.StatusNoContent, want: "hello DAVld"},
+		{name: "suffix", method: "PATCH", body: "DAV", rng: "bytes=-5", status: http.StatusNoContent, want: "hello DAVld"},
+		{name: "append", method: "PATCH", initial: "hello", body: " world", rng: "append", status: http.StatusNoContent, want: "hello world"},
+		{name: "suffix_zero", method: "PATCH", initial: "hello", body: " world", rng: "bytes=-0", status: http.StatusNoContent, want: "hello world"},
+		{name: "put_content_range", method: "PUT", body: "DAV", rng: "bytes 6-8/*", status: http.StatusNoContent, want: "hello DAVld"},
 
-	for _, tc := range testCases {
+		{name: "patch_missing_content_length", method: "PATCH", body: "DAV", rng: "bytes=6-8", chunked: true, status: http.StatusLengthRequired},
+		{name: "patch_invalid_range", method: "PATCH", body: "DAV", rng: "bytes=8-6", status: http.StatusRequestedRangeNotSatisfiable},
+		{name: "patch_length_mismatch", method: "PATCH", body: "TOOLONG", rng: "bytes=6-8", status: http.StatusRequestedRangeNotSatisfiable},
+		{name: "put_content_range_length_mismatch", method: "PUT", body: "TOOLONG", rng: "bytes 6-8/*", chunked: true, status: http.StatusRequestedRangeNotSatisfiable},
+		{name: "if_none_match", method: "PATCH", body: "DAV", rng: "bytes=0-2", ifHeader: "If-None-Match", ifValue: "*", status: http.StatusPreconditionFailed},
+		{name: "if_match", method: "PATCH", path: "/missing.txt", body: "DAV", rng: "bytes=0-2", ifHeader: "If-Match", ifValue: "*", status: http.StatusPreconditionFailed},
+
+		{name: "if_match_matches", method: "PATCH", body: "DAV", rng: "bytes=6-8", ifHeader: "If-Match", ifValue: "{etag}", status: http.StatusNoContent, want: "hello DAVld"},
+		{name: "if_match_mismatch", method: "PATCH", body: "DAV", rng: "bytes=6-8", ifHeader: "If-Match", ifValue: `"definitely-wrong"`, status: http.StatusPreconditionFailed},
+		{name: "if_match_list_matches", method: "PATCH", body: "DAV", rng: "bytes=6-8", ifHeader: "If-Match", ifValue: `"definitely-wrong", {etag}`, status: http.StatusNoContent, want: "hello DAVld"},
+		{name: "if_none_match_matches", method: "PATCH", body: "DAV", rng: "bytes=6-8", ifHeader: "If-None-Match", ifValue: "{etag}", status: http.StatusPreconditionFailed},
+		{name: "if_none_match_mismatch", method: "PATCH", body: "DAV", rng: "bytes=6-8", ifHeader: "If-None-Match", ifValue: `"definitely-wrong"`, status: http.StatusNoContent, want: "hello DAVld"},
+		{name: "put_content_range_if_match_mismatch", method: "PUT", body: "DAV", rng: "bytes 6-8/*", ifHeader: "If-Match", ifValue: `"definitely-wrong"`, status: http.StatusPreconditionFailed},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			dir := makeTestDirectory(t, map[string][]byte{
-				"foo.txt": []byte(tc.initialData),
-			})
+			initial := cmp.Or(tc.initial, "hello world")
+			dir := makeTestDirectory(t, map[string][]byte{"foo.txt": []byte(initial)})
 			srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
 
-			req, err := http.NewRequest("PATCH", srv.URL+"/foo.txt", strings.NewReader(tc.body))
+			resp, err := http.Head(srv.URL + "/foo.txt")
 			require.NoError(t, err)
-			req.Header.Set("Content-Type", partialUpdateContentType)
-			req.Header.Set("X-Update-Range", tc.updateRange)
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			defer func() { _ = resp.Body.Close() }()
+			require.NoError(t, resp.Body.Close())
+			etag := resp.Header.Get("ETag")
+			require.NotEmpty(t, etag)
 
-			require.Equal(t, http.StatusNoContent, resp.StatusCode)
+			var body io.Reader = strings.NewReader(tc.body)
+			if tc.chunked {
+				body = io.NopCloser(body)
+			}
+			req, err := http.NewRequest(tc.method, srv.URL+cmp.Or(tc.path, "/foo.txt"), body)
+			require.NoError(t, err)
+			if tc.chunked {
+				req.ContentLength = -1
+			}
+			if tc.method == "PATCH" {
+				req.Header.Set("Content-Type", partialUpdateContentType)
+				req.Header.Set("X-Update-Range", tc.rng)
+			} else {
+				req.Header.Set("Content-Range", tc.rng)
+			}
+			if tc.ifHeader != "" {
+				req.Header.Set(tc.ifHeader, strings.ReplaceAll(tc.ifValue, "{etag}", etag))
+			}
+
+			resp, err = http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.Equal(t, tc.status, resp.StatusCode)
+
 			data, err := os.ReadFile(filepath.Join(dir, "foo.txt"))
 			require.NoError(t, err)
-			require.Equal(t, tc.wantData, string(data))
+			require.Equal(t, cmp.Or(tc.want, initial), string(data))
 		})
 	}
 }
@@ -272,28 +289,6 @@ func TestServerPatchPartialUpdateCreatesSparseFile(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(dir, "new.bin"))
 	require.NoError(t, err)
 	require.Equal(t, []byte{0, 0, 0, 'x'}, data)
-}
-
-func TestServerPutContentRangePartialUpdate(t *testing.T) {
-	t.Parallel()
-
-	dir := makeTestDirectory(t, map[string][]byte{
-		"foo.txt": []byte("hello world"),
-	})
-	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-
-	req, err := http.NewRequest(http.MethodPut, srv.URL+"/foo.txt", strings.NewReader("DAV"))
-	require.NoError(t, err)
-	req.Header.Set("Content-Range", "bytes 6-8/*")
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, resp.Body)
-
-	require.Equal(t, http.StatusNoContent, resp.StatusCode)
-	data, err := os.ReadFile(filepath.Join(dir, "foo.txt"))
-	require.NoError(t, err)
-	require.Equal(t, "hello DAVld", string(data))
 }
 
 func TestServerInterruptedPut(t *testing.T) {
@@ -439,202 +434,6 @@ func TestServerPartialUpdateHidesPaths(t *testing.T) {
 	}, "x")
 	require.Equal(t, http.StatusConflict, code)
 	require.NotContains(t, body, dir)
-}
-
-func TestServerPartialUpdateErrors(t *testing.T) {
-	t.Parallel()
-
-	testCases := []struct {
-		name          string
-		method        string
-		body          string
-		contentLength int64
-		path          string
-		headerName    string
-		updateRange   string
-		contentRange  string
-		wantStatus    int
-	}{{
-		name:          "patch_missing_content_length",
-		method:        "PATCH",
-		body:          "DAV",
-		contentLength: -1,
-		updateRange:   "bytes=6-8",
-		wantStatus:    http.StatusLengthRequired,
-	}, {
-		name:        "patch_invalid_range",
-		method:      "PATCH",
-		body:        "DAV",
-		updateRange: "bytes=8-6",
-		wantStatus:  http.StatusRequestedRangeNotSatisfiable,
-	}, {
-		name:        "patch_length_mismatch",
-		method:      "PATCH",
-		body:        "TOOLONG",
-		updateRange: "bytes=6-8",
-		wantStatus:  http.StatusRequestedRangeNotSatisfiable,
-	}, {
-		name:          "put_content_range_length_mismatch",
-		method:        http.MethodPut,
-		body:          "TOOLONG",
-		contentLength: -1,
-		contentRange:  "bytes 6-8/*",
-		wantStatus:    http.StatusRequestedRangeNotSatisfiable,
-	}, {
-		name:        "if_none_match",
-		method:      "PATCH",
-		body:        "DAV",
-		headerName:  "If-None-Match",
-		updateRange: "bytes=0-2",
-		wantStatus:  http.StatusPreconditionFailed,
-	}, {
-		name:        "if_match",
-		method:      "PATCH",
-		path:        "/missing.txt",
-		body:        "DAV",
-		headerName:  "If-Match",
-		updateRange: "bytes=0-2",
-		wantStatus:  http.StatusPreconditionFailed,
-	}}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			dir := makeTestDirectory(t, map[string][]byte{
-				"foo.txt": []byte("hello world"),
-			})
-			srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-
-			var body io.Reader = strings.NewReader(tc.body)
-			if tc.contentLength < 0 {
-				body = io.NopCloser(strings.NewReader(tc.body))
-			}
-			path := tc.path
-			if path == "" {
-				path = "/foo.txt"
-			}
-			req, err := http.NewRequest(tc.method, srv.URL+path, body)
-			require.NoError(t, err)
-			if tc.contentLength < 0 {
-				req.ContentLength = tc.contentLength
-			}
-			if tc.method == "PATCH" {
-				req.Header.Set("Content-Type", partialUpdateContentType)
-				req.Header.Set("X-Update-Range", tc.updateRange)
-			}
-			if tc.contentRange != "" {
-				req.Header.Set("Content-Range", tc.contentRange)
-			}
-			if tc.headerName != "" {
-				req.Header.Set(tc.headerName, "*")
-			}
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			defer func() { _ = resp.Body.Close() }()
-
-			require.Equal(t, tc.wantStatus, resp.StatusCode)
-			data, err := os.ReadFile(filepath.Join(dir, "foo.txt"))
-			require.NoError(t, err)
-			require.Equal(t, "hello world", string(data))
-		})
-	}
-}
-
-func TestServerPartialUpdateETagPreconditions(t *testing.T) {
-	t.Parallel()
-
-	testCases := []struct {
-		name         string
-		method       string
-		headerName   string
-		headerValue  func(string) string
-		contentRange string
-		wantStatus   int
-		wantData     string
-	}{{
-		name:        "if_match_matches",
-		method:      "PATCH",
-		headerName:  "If-Match",
-		headerValue: func(etag string) string { return etag },
-		wantStatus:  http.StatusNoContent,
-		wantData:    "hello DAVld",
-	}, {
-		name:        "if_match_mismatch",
-		method:      "PATCH",
-		headerName:  "If-Match",
-		headerValue: func(string) string { return `"definitely-wrong"` },
-		wantStatus:  http.StatusPreconditionFailed,
-		wantData:    "hello world",
-	}, {
-		name:        "if_match_list_matches",
-		method:      "PATCH",
-		headerName:  "If-Match",
-		headerValue: func(etag string) string { return `"definitely-wrong", ` + etag },
-		wantStatus:  http.StatusNoContent,
-		wantData:    "hello DAVld",
-	}, {
-		name:        "if_none_match_matches",
-		method:      "PATCH",
-		headerName:  "If-None-Match",
-		headerValue: func(etag string) string { return etag },
-		wantStatus:  http.StatusPreconditionFailed,
-		wantData:    "hello world",
-	}, {
-		name:        "if_none_match_mismatch",
-		method:      "PATCH",
-		headerName:  "If-None-Match",
-		headerValue: func(string) string { return `"definitely-wrong"` },
-		wantStatus:  http.StatusNoContent,
-		wantData:    "hello DAVld",
-	}, {
-		name:         "put_content_range_if_match_mismatch",
-		method:       http.MethodPut,
-		headerName:   "If-Match",
-		headerValue:  func(string) string { return `"definitely-wrong"` },
-		contentRange: "bytes 6-8/*",
-		wantStatus:   http.StatusPreconditionFailed,
-		wantData:     "hello world",
-	}}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			dir := makeTestDirectory(t, map[string][]byte{
-				"foo.txt": []byte("hello world"),
-			})
-			srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-
-			req, err := http.NewRequest(http.MethodHead, srv.URL+"/foo.txt", nil)
-			require.NoError(t, err)
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			_ = resp.Body.Close()
-			require.Equal(t, http.StatusOK, resp.StatusCode)
-			etag := resp.Header.Get("ETag")
-			require.NotEmpty(t, etag)
-
-			req, err = http.NewRequest(tc.method, srv.URL+"/foo.txt", strings.NewReader("DAV"))
-			require.NoError(t, err)
-			if tc.method == "PATCH" {
-				req.Header.Set("Content-Type", partialUpdateContentType)
-				req.Header.Set("X-Update-Range", "bytes=6-8")
-			}
-			if tc.contentRange != "" {
-				req.Header.Set("Content-Range", tc.contentRange)
-			}
-			req.Header.Set(tc.headerName, tc.headerValue(etag))
-			resp, err = http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			defer func() { _ = resp.Body.Close() }()
-
-			require.Equal(t, tc.wantStatus, resp.StatusCode)
-			data, err := os.ReadFile(filepath.Join(dir, "foo.txt"))
-			require.NoError(t, err)
-			require.Equal(t, tc.wantData, string(data))
-		})
-	}
 }
 
 func TestServerPartialUpdateHonorsLocks(t *testing.T) {
