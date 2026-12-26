@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -2105,75 +2106,42 @@ func TestServerIfHeaderTagMustCoverTarget(t *testing.T) {
 	otherTagIf := fmt.Sprintf("<%s/b.txt> (<%s>)", srv.URL, bToken)
 	ownTagIf := fmt.Sprintf("<%s/a.txt> (<%s>)", srv.URL, aToken)
 
-	// PUT, DELETE, PATCH, partial PUT, and MOVE on locked /a.txt must not pass with /b.txt's tag.
-	code, _ := doRequest(t, "PUT", srv.URL+"/a.txt", "", "", map[string]string{"If": otherTagIf}, "hijacked")
-	require.Equal(t, http.StatusPreconditionFailed, code)
-
-	code, _ = doRequest(t, "DELETE", srv.URL+"/a.txt", "", "", map[string]string{"If": otherTagIf}, "")
-	require.Equal(t, http.StatusPreconditionFailed, code)
-
-	code, _ = doRequest(t, "PATCH", srv.URL+"/a.txt", "", "", map[string]string{
-		"Content-Type":   partialUpdateContentType,
-		"X-Update-Range": "bytes=6-8",
-		"If":             otherTagIf,
-	}, "BAD")
-	require.Equal(t, http.StatusPreconditionFailed, code)
-
-	code, _ = doRequest(t, "PUT", srv.URL+"/a.txt", "", "", map[string]string{
-		"Content-Range": "bytes 6-8/*",
-		"If":            otherTagIf,
-	}, "BAD")
-	require.Equal(t, http.StatusPreconditionFailed, code)
-
-	code, _ = doRequest(t, "MOVE", srv.URL+"/a.txt", "", "", map[string]string{
-		"Destination": srv.URL + "/moved.txt",
-		"If":          otherTagIf,
-	}, "")
-	require.Equal(t, http.StatusPreconditionFailed, code)
-
-	// A negated condition must not bypass a lock either.
-	code, _ = doRequest(t, "PUT", srv.URL+"/a.txt", "", "", map[string]string{
-		"If": fmt.Sprintf("(Not <%s>)", aToken),
-	}, "hijacked")
-	require.Equal(t, http.StatusPreconditionFailed, code)
+	patchHeaders := map[string]string{"Content-Type": partialUpdateContentType, "X-Update-Range": "bytes=6-8"}
+	rootTagWithAToken := fmt.Sprintf("<%s/> (<%s>)", srv.URL, aToken)
+	for _, req := range []struct {
+		method, path, ifHeader, body string
+		headers                      map[string]string
+	}{
+		// PUT, DELETE, PATCH, partial PUT, and MOVE on locked /a.txt must not pass with /b.txt's tag.
+		{"PUT", "/a.txt", otherTagIf, "hijacked", nil},
+		{"DELETE", "/a.txt", otherTagIf, "", nil},
+		{"PATCH", "/a.txt", otherTagIf, "BAD", patchHeaders},
+		{"PUT", "/a.txt", otherTagIf, "BAD", map[string]string{"Content-Range": "bytes 6-8/*"}},
+		{"MOVE", "/a.txt", otherTagIf, "", map[string]string{"Destination": srv.URL + "/moved.txt"}},
+		// A negated condition must not bypass a lock either.
+		{"PUT", "/a.txt", fmt.Sprintf("(Not <%s>)", aToken), "hijacked", nil},
+		// A tagged If header for /b.txt fails on an unlocked target with a wrong token.
+		{"PUT", "/unlocked.txt", fmt.Sprintf("<%s/b.txt> (<%s>)", srv.URL, aToken), "bad", nil},
+		// Tagging the unlocked root must not bypass locks on a child (PATCH, PUT, COPY)
+		// nor succeed with a bogus token on an unlocked file.
+		{"PATCH", "/a.txt", rootTagWithAToken, "BAD", patchHeaders},
+		{"PUT", "/a.txt", rootTagWithAToken, "hijacked", nil},
+		{"COPY", "/unlocked.txt", rootTagWithAToken, "", map[string]string{"Destination": srv.URL + "/a.txt", "Overwrite": "T"}},
+		{"PUT", "/unlocked.txt", fmt.Sprintf("<%s/> (<bogus>)", srv.URL), "bad", nil},
+	} {
+		headers := map[string]string{"If": req.ifHeader}
+		maps.Copy(headers, req.headers)
+		code, _ := doRequest(t, req.method, srv.URL+req.path, "", "", headers, req.body)
+		require.Equal(t, http.StatusPreconditionFailed, code, "%s %s If: %s", req.method, req.path, req.ifHeader)
+	}
 
 	data, err := os.ReadFile(filepath.Join(dir, "a.txt"))
 	require.NoError(t, err)
 	require.Equal(t, "hello world", string(data))
 
-	// A tagged If header for /b.txt still works on an unlocked target, and fails with a wrong token.
-	code, _ = doRequest(t, "PUT", srv.URL+"/unlocked.txt", "", "", map[string]string{"If": otherTagIf}, "ok")
+	// A tagged If header for /b.txt still works on an unlocked target.
+	code, _ := doRequest(t, "PUT", srv.URL+"/unlocked.txt", "", "", map[string]string{"If": otherTagIf}, "ok")
 	require.Equal(t, http.StatusCreated, code)
-
-	code, _ = doRequest(t, "PUT", srv.URL+"/unlocked.txt", "", "", map[string]string{
-		"If": fmt.Sprintf("<%s/b.txt> (<%s>)", srv.URL, aToken),
-	}, "bad")
-	require.Equal(t, http.StatusPreconditionFailed, code)
-
-	// Tagging the unlocked root must not bypass locks on a child (PATCH, PUT, COPY)
-	// nor succeed with a bogus token on an unlocked file.
-	rootTagWithAToken := fmt.Sprintf("<%s/> (<%s>)", srv.URL, aToken)
-	code, _ = doRequest(t, "PATCH", srv.URL+"/a.txt", "", "", map[string]string{
-		"Content-Type":   partialUpdateContentType,
-		"X-Update-Range": "bytes=6-8",
-		"If":             rootTagWithAToken,
-	}, "BAD")
-	require.Equal(t, http.StatusPreconditionFailed, code)
-
-	code, _ = doRequest(t, "PUT", srv.URL+"/a.txt", "", "", map[string]string{"If": rootTagWithAToken}, "hijacked")
-	require.Equal(t, http.StatusPreconditionFailed, code)
-
-	code, _ = doRequest(t, "COPY", srv.URL+"/unlocked.txt", "", "", map[string]string{
-		"Destination": srv.URL + "/a.txt",
-		"Overwrite":   "T",
-		"If":          rootTagWithAToken,
-	}, "")
-	require.Equal(t, http.StatusPreconditionFailed, code)
-
-	code, _ = doRequest(t, "PUT", srv.URL+"/unlocked.txt", "", "", map[string]string{
-		"If": fmt.Sprintf("<%s/> (<bogus>)", srv.URL),
-	}, "bad")
-	require.Equal(t, http.StatusPreconditionFailed, code)
 
 	// Using /a.txt's own tagged token succeeds for PATCH and PUT.
 	code, _ = doRequest(t, "PATCH", srv.URL+"/a.txt", "", "", map[string]string{
