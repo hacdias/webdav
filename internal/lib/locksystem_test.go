@@ -210,3 +210,32 @@ func TestLockSystemTokenOwnership(t *testing.T) {
 
 	require.NoError(t, alice.Unlock(now, token))
 }
+
+func TestLockSystemConfirmsWrittenNames(t *testing.T) {
+	t.Parallel()
+
+	ls := newLockSystem(newLockStore(webdav.NewMemLS()), t.TempDir(), "alice")
+	now := time.Now()
+	move := func(src, dst string) *lockSystem {
+		scoped := *ls
+		scoped.src, scoped.dst, scoped.tagged = src, dst, true
+		return &scoped
+	}
+
+	token, err := ls.Create(now, webdav.LockDetails{Root: "/d", Duration: time.Minute})
+	require.NoError(t, err)
+	cond := webdav.Condition{Token: token}
+
+	// One lock covering both ends is held once.
+	release, err := move("/d/a", "/d/b").Confirm(now, "/d", "/d/b", cond)
+	require.NoError(t, err)
+	release()
+
+	// Ends that fold to one name take one temporary lock, gone after release.
+	release, err = move("/readme.md", "/README.md").Confirm(now, "/d", "/README.md", cond)
+	require.NoError(t, err)
+	release()
+
+	_, err = ls.Create(now, webdav.LockDetails{Root: "/readme.md", Duration: time.Minute, ZeroDepth: true})
+	require.NoError(t, err)
+}

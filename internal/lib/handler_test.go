@@ -2365,6 +2365,118 @@ users:
 // TestServerLockNamesStayInsideDirectory covers lock names built from the path
 // as sent: dot segments locked a path above the user's directory, covering
 // other users, while the file written through them went unchecked.
+func TestServerIfHeaderTagMustCoverTarget(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{
+		"a.txt":        []byte("hello world"),
+		"b.txt":        []byte("other"),
+		"unlocked.txt": []byte("free"),
+	})
+
+	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
+	defer srv.Close()
+
+	lock := func(path string) string {
+		t.Helper()
+		code, body := doRequest(t, "LOCK", srv.URL+path, "", "", map[string]string{
+			"Depth":        "0",
+			"Content-Type": "application/xml",
+		}, exclusiveWriteLock)
+		require.Equal(t, http.StatusOK, code)
+		_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
+		token, _, _ = strings.Cut(token, "</D:href>")
+		require.NotEmpty(t, token)
+		return token
+	}
+
+	aToken := lock("/a.txt")
+	bToken := lock("/b.txt")
+	otherTagIf := fmt.Sprintf("<%s/b.txt> (<%s>)", srv.URL, bToken)
+	ownTagIf := fmt.Sprintf("<%s/a.txt> (<%s>)", srv.URL, aToken)
+
+	// PUT, DELETE, PATCH, partial PUT, and MOVE on locked /a.txt must not pass with /b.txt's tag.
+	code, _ := doRequest(t, "PUT", srv.URL+"/a.txt", "", "", map[string]string{"If": otherTagIf}, "hijacked")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	code, _ = doRequest(t, "DELETE", srv.URL+"/a.txt", "", "", map[string]string{"If": otherTagIf}, "")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	code, _ = doRequest(t, "PATCH", srv.URL+"/a.txt", "", "", map[string]string{
+		"Content-Type":   partialUpdateContentType,
+		"X-Update-Range": "bytes=6-8",
+		"If":             otherTagIf,
+	}, "BAD")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	code, _ = doRequest(t, "PUT", srv.URL+"/a.txt", "", "", map[string]string{
+		"Content-Range": "bytes 6-8/*",
+		"If":            otherTagIf,
+	}, "BAD")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	code, _ = doRequest(t, "MOVE", srv.URL+"/a.txt", "", "", map[string]string{
+		"Destination": srv.URL + "/moved.txt",
+		"If":          otherTagIf,
+	}, "")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	// A negated condition must not bypass a lock either.
+	code, _ = doRequest(t, "PUT", srv.URL+"/a.txt", "", "", map[string]string{
+		"If": fmt.Sprintf("(Not <%s>)", aToken),
+	}, "hijacked")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	data, err := os.ReadFile(filepath.Join(dir, "a.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "hello world", string(data))
+
+	// A tagged If header for /b.txt still works on an unlocked target, and fails with a wrong token.
+	code, _ = doRequest(t, "PUT", srv.URL+"/unlocked.txt", "", "", map[string]string{"If": otherTagIf}, "ok")
+	require.Equal(t, http.StatusCreated, code)
+
+	code, _ = doRequest(t, "PUT", srv.URL+"/unlocked.txt", "", "", map[string]string{
+		"If": fmt.Sprintf("<%s/b.txt> (<%s>)", srv.URL, aToken),
+	}, "bad")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	// Tagging the unlocked root must not bypass locks on a child (PATCH, PUT, COPY)
+	// nor succeed with a bogus token on an unlocked file.
+	rootTagWithAToken := fmt.Sprintf("<%s/> (<%s>)", srv.URL, aToken)
+	code, _ = doRequest(t, "PATCH", srv.URL+"/a.txt", "", "", map[string]string{
+		"Content-Type":   partialUpdateContentType,
+		"X-Update-Range": "bytes=6-8",
+		"If":             rootTagWithAToken,
+	}, "BAD")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	code, _ = doRequest(t, "PUT", srv.URL+"/a.txt", "", "", map[string]string{"If": rootTagWithAToken}, "hijacked")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	code, _ = doRequest(t, "COPY", srv.URL+"/unlocked.txt", "", "", map[string]string{
+		"Destination": srv.URL + "/a.txt",
+		"Overwrite":   "T",
+		"If":          rootTagWithAToken,
+	}, "")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	code, _ = doRequest(t, "PUT", srv.URL+"/unlocked.txt", "", "", map[string]string{
+		"If": fmt.Sprintf("<%s/> (<bogus>)", srv.URL),
+	}, "bad")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	// Using /a.txt's own tagged token succeeds for PATCH and PUT.
+	code, _ = doRequest(t, "PATCH", srv.URL+"/a.txt", "", "", map[string]string{
+		"Content-Type":   partialUpdateContentType,
+		"X-Update-Range": "bytes=6-8",
+		"If":             ownTagIf,
+	}, "DAV")
+	require.Equal(t, http.StatusNoContent, code)
+
+	code, _ = doRequest(t, "PUT", srv.URL+"/a.txt", "", "", map[string]string{"If": ownTagIf}, "updated")
+	require.Equal(t, http.StatusCreated, code)
+}
+
 func TestServerLockTokenOwnership(t *testing.T) {
 	t.Parallel()
 

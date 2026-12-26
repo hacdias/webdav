@@ -435,8 +435,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	handler := user.handler
+	if ls, ok := handler.LockSystem.(*lockSystem); ok {
+		handler.LockSystem = ls.forRequest(r, req)
+	}
+
 	if r.Method == "PATCH" || (r.Method == "PUT" && r.Header.Get("Content-Range") != "") {
-		user.handlePartialUpdate(w, r, req.path)
+		user.handlePartialUpdate(w, r, req.path, handler.LockSystem)
 		return
 	}
 
@@ -539,10 +544,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Runs the WebDAV.
-	handler := user.handler
-	if ls, ok := handler.LockSystem.(*lockSystem); ok {
-		handler.LockSystem = ls.forRequest(r, req)
-	}
 	if r.Method == "PROPFIND" {
 		handler.FileSystem = propfindFS{FileSystem: handler.FileSystem, infos: map[string]os.FileInfo{}}
 	}

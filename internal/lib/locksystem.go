@@ -1,6 +1,7 @@
 package lib
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -74,8 +76,9 @@ type lockSystem struct {
 	resolve   func(name string) (string, error)
 	unresolve func(root string) string
 
-	// The paths a MOVE renames, set by forRequest.
+	// The paths a write changes, and whether its If header is tagged, set by forRequest.
 	src, dst string
+	tagged   bool
 }
 
 // newLockSystem returns a lockSystem for a single-directory user, resolving
@@ -134,11 +137,19 @@ func newMultiDirLockSystem(store *lockStore, mounts DirectoryMounts, owner strin
 
 // forRequest returns l for one request.
 func (l *lockSystem) forRequest(r *http.Request, req *request) *lockSystem {
-	if r.Method != "MOVE" {
+	scoped := *l
+	switch r.Method {
+	case "PUT", "PATCH", "MKCOL", "PROPPATCH", "DELETE":
+		scoped.src = req.path
+	case "MOVE":
+		scoped.src, scoped.dst = req.path, req.destination
+	case "COPY":
+		scoped.dst = req.destination
+	default:
 		return l
 	}
-	scoped := *l
-	scoped.src, scoped.dst = req.path, req.destination
+	// Upstream reads an If header as tagged lists when it starts with one.
+	scoped.tagged = strings.HasPrefix(strings.TrimSpace(r.Header.Get("If")), "<")
 	return &scoped
 }
 
@@ -152,45 +163,70 @@ func trimDir(p, dir string) (string, bool) {
 	return "/" + strings.TrimPrefix(rest, "/"), true
 }
 
-func (l *lockSystem) Confirm(now time.Time, name0, name1 string, conditions ...webdav.Condition) (release func(), err error) {
+func (l *lockSystem) Confirm(now time.Time, name0, name1 string, conditions ...webdav.Condition) (func(), error) {
 	conditions = l.unwrap(conditions)
 
-	if name0 != "" {
-		name0, err = l.resolve(name0)
-		if err != nil {
+	// [webdav.Handler] strips a tag naming the root to "", which confirms nothing.
+	if l.tagged && name0 == "" {
+		name0 = "/"
+	}
+
+	names := []string{name0, name1, l.src, l.dst}
+	for i, name := range names {
+		if name == "" {
+			continue
+		}
+		var err error
+		if names[i], err = l.resolve(name); err != nil {
 			return nil, err
 		}
 	}
+	name0, name1, src, dst := names[0], names[1], names[2], names[3]
 
-	if name1 != "" {
-		name1, err = l.resolve(name1)
-		if err != nil {
-			return nil, err
-		}
+	if src == "" && dst == "" {
+		return l.store.ls.Confirm(now, name0, name1, conditions...)
 	}
 
-	release, err = l.store.ls.Confirm(now, name0, name1, conditions...)
-	if !errors.Is(err, webdav.ErrConfirmationFailed) || name0 == "" || name1 == "" {
-		return release, err
-	}
-
-	// A MOVE may only submit the source's token: hold an unlocked destination
-	// as [webdav.Handler] does without an If header.
-	releaseSource, err := l.store.ls.Confirm(now, name0, "", conditions...)
+	// The list must hold for the resource it names.
+	release, err := l.store.ls.Confirm(now, cmp.Or(name0, name1), "", conditions...)
 	if err != nil {
 		return nil, err
 	}
+	release()
 
-	token, err := l.store.ls.Create(now, webdav.LockDetails{Root: name1, Duration: -1, ZeroDepth: true})
-	if err != nil {
-		releaseSource()
-		return nil, webdav.ErrConfirmationFailed
+	// Upstream only checks that resource, which a tag can name apart from the
+	// written ones. Each needs a submitted token, or no lock, as without an If header.
+	if dst == src {
+		dst = ""
+	}
+	release, err = l.store.ls.Confirm(now, src, dst, conditions...)
+	if !errors.Is(err, webdav.ErrConfirmationFailed) {
+		return release, err
 	}
 
-	return func() {
-		_ = l.store.ls.Unlock(now, token)
-		releaseSource()
-	}, nil
+	var releases []func()
+	releaseAll := func() {
+		for _, release := range slices.Backward(releases) {
+			release()
+		}
+	}
+	for _, name := range []string{src, dst} {
+		if name == "" {
+			continue
+		}
+		release, err := l.store.ls.Confirm(now, name, "", conditions...)
+		if errors.Is(err, webdav.ErrConfirmationFailed) {
+			var token string
+			token, err = l.store.ls.Create(now, webdav.LockDetails{Root: name, Duration: -1, ZeroDepth: true})
+			release = func() { _ = l.store.ls.Unlock(now, token) }
+		}
+		if err != nil {
+			releaseAll()
+			return nil, webdav.ErrConfirmationFailed
+		}
+		releases = append(releases, release)
+	}
+	return releaseAll, nil
 }
 
 // Refresh maps the root back from the backing path, as [webdav.Handler] writes it into the response.
@@ -216,7 +252,7 @@ func (l *lockSystem) Create(now time.Time, details webdav.LockDetails) (token st
 
 	// [webdav.Handler] holds a MOVE's destination after its source, one name when
 	// only case differs. It does not unlock an empty token.
-	if details.Duration < 0 && l.dst != "" && cleanName(name) == cleanName(l.dst) {
+	if details.Duration < 0 && l.src != "" && l.dst != "" && cleanName(name) == cleanName(l.dst) {
 		if src, err := l.resolve(l.src); err == nil && src == details.Root {
 			return "", nil
 		}
