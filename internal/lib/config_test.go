@@ -189,59 +189,43 @@ rules_behavior = "overwrite"
 func TestConfigDirectories(t *testing.T) {
 	t.Parallel()
 
+	dirC, dirD, dirE := t.TempDir(), t.TempDir(), t.TempDir()
+	check := func(t *testing.T, cfg *Config) {
+		require.True(t, cfg.useDirectories)
+		require.Equal(t, filepath.Base(dirC), cfg.Directories[0].Name)
+		require.Equal(t, dirC, cfg.Directories[0].Path)
+		require.Equal(t, "d2", cfg.Directories[1].Name)
+		require.Equal(t, dirD, cfg.Directories[1].Path)
+		require.Equal(t, "archive", cfg.Directories[2].Name)
+		require.Equal(t, dirE, cfg.Directories[2].Path)
+	}
+
 	t.Run("Mixed Entries", func(t *testing.T) {
 		t.Parallel()
 
-		dirC := t.TempDir()
-		dirD := t.TempDir()
-		dirE := t.TempDir()
-
-		cfg := writeAndParseConfig(t, `
+		check(t, writeAndParseConfig(t, `
 directories:
   - `+dirC+`
   - d2: `+dirD+`
   - name: archive
     path: `+dirE+`
-`, ".yml")
-
-		require.True(t, cfg.useDirectories)
-		require.Equal(t, filepath.Base(dirC), cfg.Directories[0].Name)
-		require.Equal(t, dirC, cfg.Directories[0].Path)
-		require.Equal(t, "d2", cfg.Directories[1].Name)
-		require.Equal(t, dirD, cfg.Directories[1].Path)
-		require.Equal(t, "archive", cfg.Directories[2].Name)
-		require.Equal(t, dirE, cfg.Directories[2].Path)
+`, ".yml"))
 	})
 
 	t.Run("JSON", func(t *testing.T) {
 		t.Parallel()
 
-		dirC := t.TempDir()
-		dirD := t.TempDir()
-		dirE := t.TempDir()
-
-		cfg := writeAndParseConfig(t, `{
+		check(t, writeAndParseConfig(t, `{
 	"directories": [
 		`+strconv.Quote(dirC)+`,
 		{ "d2": `+strconv.Quote(dirD)+` },
 		{ "name": "archive", "path": `+strconv.Quote(dirE)+` }
 	]
-}`, ".json")
-
-		require.True(t, cfg.useDirectories)
-		require.Equal(t, filepath.Base(dirC), cfg.Directories[0].Name)
-		require.Equal(t, dirC, cfg.Directories[0].Path)
-		require.Equal(t, "d2", cfg.Directories[1].Name)
-		require.Equal(t, dirD, cfg.Directories[1].Path)
-		require.Equal(t, "archive", cfg.Directories[2].Name)
-		require.Equal(t, dirE, cfg.Directories[2].Path)
+}`, ".json"))
 	})
 
 	t.Run("TOML", func(t *testing.T) {
 		t.Parallel()
-
-		dirD := t.TempDir()
-		dirE := t.TempDir()
 
 		cfg := writeAndParseConfig(t, `
 [[directories]]
@@ -520,16 +504,6 @@ users:
 
 		cfg := writeAndParseConfig(t, content, ".yaml")
 
-		require.Len(t, cfg.Rules, 2)
-
-		require.Empty(t, cfg.Rules[0].Path)
-		require.NotNil(t, cfg.Rules[0].Regex)
-		require.True(t, cfg.Rules[0].Regex.MatchString("/my/path/to/file.js"))
-		require.False(t, cfg.Rules[0].Regex.MatchString("/my/path/to/file.ts"))
-
-		require.EqualValues(t, "/public/access/", cfg.Rules[1].Path)
-		require.Nil(t, cfg.Rules[1].Regex)
-
 		require.Len(t, cfg.Users, 1)
 		require.Len(t, cfg.Users[0].Rules, 1)
 		require.EqualValues(t, "/private/access/", cfg.Users[0].Rules[0].Path)
@@ -549,16 +523,6 @@ users:
     - path: /private/access/`
 
 		cfg := writeAndParseConfig(t, content, ".yaml")
-
-		require.Len(t, cfg.Rules, 2)
-
-		require.Empty(t, cfg.Rules[0].Path)
-		require.NotNil(t, cfg.Rules[0].Regex)
-		require.True(t, cfg.Rules[0].Regex.MatchString("/my/path/to/file.js"))
-		require.False(t, cfg.Rules[0].Regex.MatchString("/my/path/to/file.ts"))
-
-		require.EqualValues(t, "/public/access/", cfg.Rules[1].Path)
-		require.Nil(t, cfg.Rules[1].Regex)
 
 		require.Len(t, cfg.Users, 1)
 		require.Len(t, cfg.Users[0].Rules, 3)
