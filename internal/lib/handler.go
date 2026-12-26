@@ -539,6 +539,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Runs the WebDAV.
 	handler := user.handler
+	if ls, ok := handler.LockSystem.(*lockSystem); ok {
+		handler.LockSystem = ls.forRequest(r, req)
+	}
 	if r.Method == "PROPFIND" {
 		handler.FileSystem = propfindFS{FileSystem: handler.FileSystem, infos: map[string]os.FileInfo{}}
 	}

@@ -63,7 +63,7 @@ func TestLockSystemSharesLocksAcrossNestedUserDirectories(t *testing.T) {
 	// nests under the parent's root lock rather than diverging on Windows.
 	key, err := child.resolve("/file.txt")
 	require.NoError(t, err)
-	require.Equal(t, path.Join(filepath.ToSlash(childDirectory), "file.txt"), key)
+	require.Equal(t, foldPath(path.Join(filepath.ToSlash(childDirectory), "file.txt")), key)
 }
 
 func TestMultiDirLockSystemUsesSlashSeparatedKeys(t *testing.T) {
@@ -74,7 +74,7 @@ func TestMultiDirLockSystemUsesSlashSeparatedKeys(t *testing.T) {
 
 	key, err := locks.resolve("/docs/report.txt")
 	require.NoError(t, err)
-	require.Equal(t, path.Join(filepath.ToSlash(mounts[0].Path), "report.txt"), key)
+	require.Equal(t, foldPath(path.Join(filepath.ToSlash(mounts[0].Path), "report.txt")), key)
 	require.NotContains(t, key, "\\")
 }
 
@@ -107,4 +107,64 @@ func TestLockSystemRefreshReportsRequestPath(t *testing.T) {
 	name, ok = trimDir("/C:/data/a.txt", "C:/data")
 	require.True(t, ok)
 	require.Equal(t, "/a.txt", name)
+}
+
+func TestLockSystemFoldsNames(t *testing.T) {
+	t.Parallel()
+
+	dir := filepath.Join(t.TempDir(), "DataDir")
+	now := time.Now()
+
+	t.Run("case and normal form share a lock", func(t *testing.T) {
+		t.Parallel()
+
+		locks := newLockSystem(webdav.NewMemLS(), dir)
+
+		token, err := locks.Create(now, webdav.LockDetails{Root: "/Doc.txt", Duration: time.Minute, ZeroDepth: true})
+		require.NoError(t, err)
+
+		_, err = locks.Create(now, webdav.LockDetails{Root: "/doc.txt", Duration: time.Minute, ZeroDepth: true})
+		require.ErrorIs(t, err, webdav.ErrLocked)
+
+		details, err := locks.Refresh(now, token, time.Minute)
+		require.NoError(t, err)
+		require.Equal(t, "/doc.txt", details.Root)
+
+		_, err = locks.Create(now, webdav.LockDetails{Root: "/caf\u00e9.txt", Duration: time.Minute, ZeroDepth: true})
+		require.NoError(t, err)
+
+		_, err = locks.Create(now, webdav.LockDetails{Root: "/cafe\u0301.txt", Duration: time.Minute, ZeroDepth: true})
+		require.ErrorIs(t, err, webdav.ErrLocked)
+	})
+
+	t.Run("multi dir keeps the mount name", func(t *testing.T) {
+		t.Parallel()
+
+		locks := newMultiDirLockSystem(webdav.NewMemLS(), DirectoryMounts{{Name: "Docs", Path: dir}})
+
+		token, err := locks.Create(now, webdav.LockDetails{Root: "/Docs/Report.txt", Duration: time.Minute, ZeroDepth: true})
+		require.NoError(t, err)
+
+		_, err = locks.Create(now, webdav.LockDetails{Root: "/Docs/report.txt", Duration: time.Minute, ZeroDepth: true})
+		require.ErrorIs(t, err, webdav.ErrLocked)
+
+		details, err := locks.Refresh(now, token, time.Minute)
+		require.NoError(t, err)
+		require.Equal(t, "/Docs/report.txt", details.Root)
+	})
+
+	// One user's root holds another's mount, which may be missing at startup.
+	t.Run("users of different roots share a lock", func(t *testing.T) {
+		t.Parallel()
+
+		shared := webdav.NewMemLS()
+		parent := newLockSystem(shared, dir)
+		child := newMultiDirLockSystem(shared, DirectoryMounts{{Name: "sub", Path: filepath.Join(dir, "Sub")}})
+
+		_, err := parent.Create(now, webdav.LockDetails{Root: "/Sub/Report.txt", Duration: time.Minute, ZeroDepth: true})
+		require.NoError(t, err)
+
+		_, err = child.Create(now, webdav.LockDetails{Root: "/sub/REPORT.txt", Duration: -1, ZeroDepth: true})
+		require.ErrorIs(t, err, webdav.ErrLocked)
+	})
 }

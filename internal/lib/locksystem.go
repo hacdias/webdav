@@ -2,6 +2,7 @@ package lib
 
 import (
 	"errors"
+	"net/http"
 	"path"
 	"path/filepath"
 	"strings"
@@ -16,10 +17,14 @@ var _ webdav.LockSystem = &lockSystem{}
 // real backing paths via resolve. This allows reusing the same
 // [webdav.LockSystem] for multiple users with different base directories,
 // meaning we can correctly lock the files across different users.
+// Names are folded on every disk, so all users derive the same one per file.
 type lockSystem struct {
 	webdav.LockSystem
 	resolve   func(name string) (string, error)
 	unresolve func(root string) string
+
+	// The paths a MOVE renames, set by forRequest.
+	src, dst string
 }
 
 // newLockSystem returns a lockSystem for a single-directory user, resolving
@@ -32,10 +37,10 @@ func newLockSystem(ls webdav.LockSystem, directory string) *lockSystem {
 			// on Windows where filepath.Join would emit backslashes and break
 			// descendant-lock matching in the underlying LockSystem. The name is
 			// cleaned as [webdav.Dir] cleans it, or dot segments climb above directory.
-			return path.Join(filepath.ToSlash(directory), cleanName(name)), nil
+			return foldPath(path.Join(filepath.ToSlash(directory), cleanName(name))), nil
 		},
 		unresolve: func(root string) string {
-			if name, ok := trimDir(root, filepath.ToSlash(directory)); ok {
+			if name, ok := trimDir(root, foldPath(filepath.ToSlash(directory))); ok {
 				return name
 			}
 			return "/"
@@ -61,17 +66,27 @@ func newMultiDirLockSystem(ls webdav.LockSystem, mounts DirectoryMounts) *lockSy
 			// filePath returns an OS-native path for real file operations; the
 			// lock namespace must stay slash-separated so descendant locks match
 			// on Windows.
-			return filepath.ToSlash(mount.filePath(rest)), nil
+			return foldPath(filepath.ToSlash(mount.filePath(rest))), nil
 		},
 		unresolve: func(root string) string {
 			for _, mount := range mounts {
-				if name, ok := trimDir(root, filepath.ToSlash(mount.Path)); ok {
+				if name, ok := trimDir(root, foldPath(filepath.ToSlash(mount.Path))); ok {
 					return path.Join("/", mount.Name, name)
 				}
 			}
 			return "/"
 		},
 	}
+}
+
+// forRequest returns l for one request.
+func (l *lockSystem) forRequest(r *http.Request, req *request) *lockSystem {
+	if r.Method != "MOVE" {
+		return l
+	}
+	scoped := *l
+	scoped.src, scoped.dst = req.path, req.destination
+	return &scoped
 }
 
 // trimDir returns p as a rooted path within dir, reporting whether it is in dir.
@@ -133,9 +148,19 @@ func (l *lockSystem) Refresh(now time.Time, token string, duration time.Duration
 }
 
 func (l *lockSystem) Create(now time.Time, details webdav.LockDetails) (token string, err error) {
-	details.Root, err = l.resolve(details.Root)
+	name := details.Root
+	details.Root, err = l.resolve(name)
 	if err != nil {
 		return "", err
 	}
+
+	// [webdav.Handler] holds a MOVE's destination after its source, one name when
+	// only case differs. It does not unlock an empty token.
+	if details.Duration < 0 && l.dst != "" && cleanName(name) == cleanName(l.dst) {
+		if src, err := l.resolve(l.src); err == nil && src == details.Root {
+			return "", nil
+		}
+	}
+
 	return l.LockSystem.Create(now, details)
 }

@@ -2876,3 +2876,64 @@ func TestGetRealRemoteIP(t *testing.T) {
 	require.Equal(t, "1.2.3.4", ip(true, "6.6.6.6, 1.2.3.4"))
 	require.Equal(t, "1.2.3.4", ip(true, "6.6.6.6", "1.2.3.4"))
 }
+
+func TestServerLockFoldsNames(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{
+		"Doc.txt":       []byte("doc"),
+		"caf\u00e9.txt": []byte("cafe"),
+		"readme.md":     []byte("readme"),
+	})
+
+	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
+	defer srv.Close()
+
+	lock := func(path string) string {
+		t.Helper()
+		code, body := doRequest(t, "LOCK", srv.URL+path, "", "", map[string]string{
+			"Depth":        "0",
+			"Content-Type": "application/xml",
+		}, exclusiveWriteLock)
+		require.Equal(t, http.StatusOK, code)
+		_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
+		token, _, _ = strings.Cut(token, "</D:href>")
+		require.NotEmpty(t, token)
+		return token
+	}
+
+	docToken := lock("/Doc.txt")
+
+	code, _ := doRequest(t, "PUT", srv.URL+"/doc.txt", "", "", nil, "updated")
+	require.Equal(t, http.StatusLocked, code)
+
+	code, _ = doRequest(t, "DELETE", srv.URL+"/DOC.TXT", "", "", nil, "")
+	require.Equal(t, http.StatusLocked, code)
+
+	// A refresh reports the folded name inside the directory.
+	code, body := doRequest(t, "LOCK", srv.URL+"/doc.txt", "", "", map[string]string{
+		"If": "(<" + docToken + ">)",
+	}, "")
+	require.Equal(t, http.StatusOK, code)
+	require.Contains(t, body, "<D:lockroot><D:href>/doc.txt</D:href></D:lockroot>")
+
+	code, _ = doRequest(t, "PUT", srv.URL+"/doc.txt", "", "", map[string]string{
+		"If": "(<" + docToken + ">)",
+	}, "updated")
+	require.Equal(t, http.StatusCreated, code)
+
+	cafeToken := lock("/caf\u00e9.txt")
+	code, _ = doRequest(t, "PUT", srv.URL+"/cafe\u0301.txt", "", "", nil, "nfd")
+	require.Equal(t, http.StatusLocked, code)
+
+	code, _ = doRequest(t, "PUT", srv.URL+"/cafe\u0301.txt", "", "", map[string]string{
+		"If": "(<" + cafeToken + ">)",
+	}, "nfd")
+	require.Equal(t, http.StatusCreated, code)
+
+	// A rename changing only case holds one name for both ends.
+	code, _ = doRequest(t, "MOVE", srv.URL+"/readme.md", "", "", map[string]string{
+		"Destination": srv.URL + "/README.md",
+	}, "")
+	require.NotEqual(t, http.StatusLocked, code)
+}
