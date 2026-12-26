@@ -13,7 +13,7 @@ import (
 func TestLockSystemRootLockProtectsDescendants(t *testing.T) {
 	t.Parallel()
 
-	locks := newLockSystem(webdav.NewMemLS(), filepath.Join(t.TempDir(), "nested"))
+	locks := newLockSystem(newLockStore(webdav.NewMemLS()), filepath.Join(t.TempDir(), "nested"), "")
 	now := time.Now()
 
 	token, err := locks.Create(now, webdav.LockDetails{
@@ -36,11 +36,11 @@ func TestLockSystemRootLockProtectsDescendants(t *testing.T) {
 func TestLockSystemSharesLocksAcrossNestedUserDirectories(t *testing.T) {
 	t.Parallel()
 
-	shared := webdav.NewMemLS()
+	shared := newLockStore(webdav.NewMemLS())
 	parentDirectory := t.TempDir()
 	childDirectory := filepath.Join(parentDirectory, "child")
-	parent := newLockSystem(shared, parentDirectory)
-	child := newLockSystem(shared, childDirectory)
+	parent := newLockSystem(shared, parentDirectory, "")
+	child := newLockSystem(shared, childDirectory, "")
 	now := time.Now()
 
 	token, err := parent.Create(now, webdav.LockDetails{
@@ -70,7 +70,7 @@ func TestMultiDirLockSystemUsesSlashSeparatedKeys(t *testing.T) {
 	t.Parallel()
 
 	mounts := DirectoryMounts{{Name: "docs", Path: filepath.Join(t.TempDir(), "docs")}}
-	locks := newMultiDirLockSystem(webdav.NewMemLS(), mounts)
+	locks := newMultiDirLockSystem(newLockStore(webdav.NewMemLS()), mounts, "")
 
 	key, err := locks.resolve("/docs/report.txt")
 	require.NoError(t, err)
@@ -85,8 +85,8 @@ func TestLockSystemRefreshReportsRequestPath(t *testing.T) {
 	now := time.Now()
 
 	for name, locks := range map[string]*lockSystem{
-		"/a.txt":      newLockSystem(webdav.NewMemLS(), dir),
-		"/docs/a.txt": newMultiDirLockSystem(webdav.NewMemLS(), DirectoryMounts{{Name: "docs", Path: dir}}),
+		"/a.txt":      newLockSystem(newLockStore(webdav.NewMemLS()), dir, ""),
+		"/docs/a.txt": newMultiDirLockSystem(newLockStore(webdav.NewMemLS()), DirectoryMounts{{Name: "docs", Path: dir}}, ""),
 	} {
 		token, err := locks.Create(now, webdav.LockDetails{Root: name, Duration: time.Minute})
 		require.NoError(t, err)
@@ -118,7 +118,7 @@ func TestLockSystemFoldsNames(t *testing.T) {
 	t.Run("case and normal form share a lock", func(t *testing.T) {
 		t.Parallel()
 
-		locks := newLockSystem(webdav.NewMemLS(), dir)
+		locks := newLockSystem(newLockStore(webdav.NewMemLS()), dir, "")
 
 		token, err := locks.Create(now, webdav.LockDetails{Root: "/Doc.txt", Duration: time.Minute, ZeroDepth: true})
 		require.NoError(t, err)
@@ -140,7 +140,7 @@ func TestLockSystemFoldsNames(t *testing.T) {
 	t.Run("multi dir keeps the mount name", func(t *testing.T) {
 		t.Parallel()
 
-		locks := newMultiDirLockSystem(webdav.NewMemLS(), DirectoryMounts{{Name: "Docs", Path: dir}})
+		locks := newMultiDirLockSystem(newLockStore(webdav.NewMemLS()), DirectoryMounts{{Name: "Docs", Path: dir}}, "")
 
 		token, err := locks.Create(now, webdav.LockDetails{Root: "/Docs/Report.txt", Duration: time.Minute, ZeroDepth: true})
 		require.NoError(t, err)
@@ -157,9 +157,9 @@ func TestLockSystemFoldsNames(t *testing.T) {
 	t.Run("users of different roots share a lock", func(t *testing.T) {
 		t.Parallel()
 
-		shared := webdav.NewMemLS()
-		parent := newLockSystem(shared, dir)
-		child := newMultiDirLockSystem(shared, DirectoryMounts{{Name: "sub", Path: filepath.Join(dir, "Sub")}})
+		shared := newLockStore(webdav.NewMemLS())
+		parent := newLockSystem(shared, dir, "alice")
+		child := newMultiDirLockSystem(shared, DirectoryMounts{{Name: "sub", Path: filepath.Join(dir, "Sub")}}, "bob")
 
 		_, err := parent.Create(now, webdav.LockDetails{Root: "/Sub/Report.txt", Duration: time.Minute, ZeroDepth: true})
 		require.NoError(t, err)
@@ -167,4 +167,46 @@ func TestLockSystemFoldsNames(t *testing.T) {
 		_, err = child.Create(now, webdav.LockDetails{Root: "/sub/REPORT.txt", Duration: -1, ZeroDepth: true})
 		require.ErrorIs(t, err, webdav.ErrLocked)
 	})
+}
+
+func TestLockSystemTokenOwnership(t *testing.T) {
+	t.Parallel()
+
+	store := newLockStore(webdav.NewMemLS())
+	dir := t.TempDir()
+	alice := newLockSystem(store, dir, "alice")
+	bob := newLockSystem(store, dir, "bob")
+	anon := newLockSystem(store, dir, "")
+	now := time.Now()
+
+	token, err := alice.Create(now, webdav.LockDetails{Root: "/file.txt", Duration: time.Minute, ZeroDepth: true})
+	require.NoError(t, err)
+
+	for _, other := range []*lockSystem{bob, anon} {
+		_, err = other.Confirm(now, "/file.txt", "", webdav.Condition{Token: token})
+		require.ErrorIs(t, err, webdav.ErrConfirmationFailed)
+
+		_, err = other.Refresh(now, token, time.Minute)
+		require.ErrorIs(t, err, webdav.ErrNoSuchLock)
+
+		require.ErrorIs(t, other.Unlock(now, token), webdav.ErrNoSuchLock)
+	}
+
+	// [webdav.NewMemLS] ignores Not, so a negated token must not count as submitted.
+	_, err = alice.Confirm(now, "/file.txt", "", webdav.Condition{Not: true, Token: token})
+	require.ErrorIs(t, err, webdav.ErrConfirmationFailed)
+
+	// The underlying token, without a signature, names no lock.
+	raw, ok := store.verify("alice", token)
+	require.True(t, ok)
+	require.ErrorIs(t, bob.Unlock(now, raw), webdav.ErrNoSuchLock)
+
+	release, err := alice.Confirm(now, "/file.txt", "", webdav.Condition{Token: token})
+	require.NoError(t, err)
+	release()
+
+	_, err = alice.Refresh(now, token, time.Minute)
+	require.NoError(t, err)
+
+	require.NoError(t, alice.Unlock(now, token))
 }

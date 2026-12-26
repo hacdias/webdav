@@ -39,7 +39,7 @@ type Handler struct {
 }
 
 func NewHandler(c *Config) (http.Handler, error) {
-	ls := webdav.NewMemLS()
+	ls := newLockStore(webdav.NewMemLS())
 
 	logFunc := func(r *http.Request, err error) {
 		lZap := getRequestLogger(r, c.BehindProxy)
@@ -114,12 +114,12 @@ func NewHandler(c *Config) (http.Handler, error) {
 
 // newHandlerUser prepares a user for serving, keeping the unwrapped file system
 // alongside the handler.
-func newHandlerUser(u User, c *Config, ls webdav.LockSystem, logFunc func(*http.Request, error)) *handlerUser {
+func newHandlerUser(u User, c *Config, ls *lockStore, logFunc func(*http.Request, error)) *handlerUser {
 	fs := permissionsFS{fs: buildFileSystem(u.UserPermissions, c.NoSniff), perms: u.UserPermissions}
 
 	return &handlerUser{
 		User:    u,
-		handler: buildWebdavHandler(u.UserPermissions, fs, c.Prefix, ls, logFunc),
+		handler: buildWebdavHandler(u, fs, c.Prefix, ls, logFunc),
 		fs:      fs,
 	}
 }
@@ -141,18 +141,18 @@ func buildFileSystem(p UserPermissions, noSniff bool) webdav.FileSystem {
 	}
 }
 
-// buildWebdavHandler creates the [webdav.Handler] for a set of user permissions.
-func buildWebdavHandler(p UserPermissions, fs permissionsFS, prefix string, ls webdav.LockSystem, logFunc func(*http.Request, error)) webdav.Handler {
+// buildWebdavHandler creates the [webdav.Handler] for a user.
+func buildWebdavHandler(u User, fs permissionsFS, prefix string, ls *lockStore, logFunc func(*http.Request, error)) webdav.Handler {
 	h := webdav.Handler{
 		Prefix:     prefix,
 		Logger:     logFunc,
 		FileSystem: fs,
 	}
 
-	if p.useDirectories {
-		h.LockSystem = newMultiDirLockSystem(ls, p.Directories)
+	if u.useDirectories {
+		h.LockSystem = newMultiDirLockSystem(ls, u.Directories, u.Username)
 	} else {
-		h.LockSystem = newLockSystem(ls, p.Directory)
+		h.LockSystem = newLockSystem(ls, u.Directory, u.Username)
 	}
 
 	return h

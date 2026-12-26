@@ -2365,6 +2365,92 @@ users:
 // TestServerLockNamesStayInsideDirectory covers lock names built from the path
 // as sent: dot segments locked a path above the user's directory, covering
 // other users, while the file written through them went unchecked.
+func TestServerLockTokenOwnership(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{
+		"shared.txt": []byte("hello world"),
+	})
+
+	srv := makeTestServer(t, fmt.Sprintf(`
+directory: %s
+permissions: none
+users:
+  - username: alice
+    password: '{bcrypt}$2a$04$fFj3eM3V9dDE/2R7.Luc9OMDuO0YCjS6VtKxVujY21MwGJ3UMhss2'
+    permissions: CRUD
+  - username: bob
+    password: '{bcrypt}$2a$04$LH8Pc1ZiUB9Uw6SrCGlwROE1YjuXnug4CLvfuCkejfLGtrhDNo8K.'
+    permissions: CRUD
+`, dir))
+	defer srv.Close()
+
+	code, body := doRequest(t, "LOCK", srv.URL+"/shared.txt", "alice", "alice", map[string]string{
+		"Depth":        "0",
+		"Content-Type": "application/xml",
+	}, exclusiveWriteLock)
+	require.Equal(t, http.StatusOK, code)
+	_, aliceToken, _ := strings.Cut(body, "<D:locktoken><D:href>")
+	aliceToken, _, _ = strings.Cut(aliceToken, "</D:href>")
+	require.NotEmpty(t, aliceToken)
+
+	// Bob cannot unlock, refresh, or write through Alice's lock token, even negated.
+	code, _ = doRequest(t, "UNLOCK", srv.URL+"/shared.txt", "bob", "bob", map[string]string{
+		"Lock-Token": "<" + aliceToken + ">",
+	}, "")
+	require.Equal(t, http.StatusConflict, code)
+
+	code, _ = doRequest(t, "LOCK", srv.URL+"/shared.txt", "bob", "bob", map[string]string{
+		"If": "(<" + aliceToken + ">)",
+	}, "")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	for _, ifHeader := range []string{
+		"(<" + aliceToken + ">)",
+		fmt.Sprintf("<%s/shared.txt> (<%s>)", srv.URL, aliceToken),
+		"(Not <" + aliceToken + ">)",
+	} {
+		code, _ = doRequest(t, "PUT", srv.URL+"/shared.txt", "bob", "bob", map[string]string{"If": ifHeader}, "bob")
+		require.Equal(t, http.StatusPreconditionFailed, code, ifHeader)
+
+		code, _ = doRequest(t, "DELETE", srv.URL+"/shared.txt", "bob", "bob", map[string]string{"If": ifHeader}, "")
+		require.Equal(t, http.StatusPreconditionFailed, code, ifHeader)
+
+		code, _ = doRequest(t, "PATCH", srv.URL+"/shared.txt", "bob", "bob", map[string]string{
+			"Content-Type":   partialUpdateContentType,
+			"X-Update-Range": "bytes=6-8",
+			"If":             ifHeader,
+		}, "BOB")
+		require.Equal(t, http.StatusPreconditionFailed, code, ifHeader)
+
+		code, _ = doRequest(t, "MOVE", srv.URL+"/shared.txt", "bob", "bob", map[string]string{
+			"Destination": srv.URL + "/stolen.txt",
+			"If":          ifHeader,
+		}, "")
+		require.Equal(t, http.StatusPreconditionFailed, code, ifHeader)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "shared.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "hello world", string(data))
+
+	// Alice can still write through, refresh, and unlock her own lock.
+	code, _ = doRequest(t, "PUT", srv.URL+"/shared.txt", "alice", "alice", map[string]string{
+		"If": "(<" + aliceToken + ">)",
+	}, "alice")
+	require.Equal(t, http.StatusCreated, code)
+
+	code, _ = doRequest(t, "LOCK", srv.URL+"/shared.txt", "alice", "alice", map[string]string{
+		"If": "(<" + aliceToken + ">)",
+	}, "")
+	require.Equal(t, http.StatusOK, code)
+
+	code, _ = doRequest(t, "UNLOCK", srv.URL+"/shared.txt", "alice", "alice", map[string]string{
+		"Lock-Token": "<" + aliceToken + ">",
+	}, "")
+	require.Equal(t, http.StatusNoContent, code)
+}
+
 func TestServerLockNamesStayInsideDirectory(t *testing.T) {
 	t.Parallel()
 
