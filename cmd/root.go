@@ -123,33 +123,24 @@ set WD_CERT.`,
 }
 
 func getListener(cfg *lib.Config) (net.Listener, error) {
-	var (
-		address string
-		network string
-	)
-
-	if strings.HasPrefix(cfg.Address, "sd-listen-fd:") {
+	if name, ok := strings.CutPrefix(cfg.Address, "sd-listen-fd:"); ok {
 		listeners, err := activation.ListenersWithNames()
 		if err != nil {
 			return nil, err
 		}
 
-		address := cfg.Address[13:]
-		listener, ok := listeners[address]
-
+		listener, ok := listeners[name]
 		if !ok || len(listener) < 1 {
-			return nil, errors.New("unknown sd-listen-fd address '" + address + "'")
+			return nil, errors.New("unknown sd-listen-fd address '" + name + "'")
 		}
 
 		return listener[0], nil
-	} else if strings.HasPrefix(cfg.Address, "unix:") {
-		address = cfg.Address[5:]
-		network = "unix"
-	} else {
-		// Accept both "::1" and "[::1]", the form that worked before JoinHostPort.
-		address = net.JoinHostPort(strings.Trim(cfg.Address, "[]"), strconv.Itoa(cfg.Port))
-		network = "tcp"
 	}
 
-	return net.Listen(network, address)
+	if socket, ok := strings.CutPrefix(cfg.Address, "unix:"); ok {
+		return net.Listen("unix", socket)
+	}
+
+	// Accept both "::1" and "[::1]", the form that worked before JoinHostPort.
+	return net.Listen("tcp", net.JoinHostPort(strings.Trim(cfg.Address, "[]"), strconv.Itoa(cfg.Port)))
 }
