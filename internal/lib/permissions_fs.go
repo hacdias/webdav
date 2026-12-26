@@ -78,24 +78,27 @@ func (f *permissionsFile) readable(fis []os.FileInfo) []os.FileInfo {
 	return allowed
 }
 
-// allowedThroughout reports whether check holds for every descendant of name
-// and, with dst set, whether each may be created at the same place under dst.
+// errDenied is the error of a check a rule refuses.
+var errDenied = errors.New("denied by a rule")
+
+// allowedThroughout returns [errDenied] unless check holds for every descendant
+// of name and, with dst set, each may be created at the same place under dst.
 // Rename and RemoveAll act on a subtree in one call without consulting the file
 // system per descendant, so MOVE and DELETE need this before dispatching.
 //
 // It reads f.fs directly rather than the [permissionsFS] view: the latter omits
 // the very entries this needs to refuse on.
-func (f permissionsFS) allowedThroughout(ctx context.Context, name, dst string, check func(Permissions) bool) (bool, error) {
+func (f permissionsFS) allowedThroughout(ctx context.Context, name, dst string, check func(Permissions) bool) error {
 	return walkAllowed(ctx, f.fs, f.perms, name, dst, false, func(name, at string) bool {
 		return f.perms.allowedAt(name, check) && (dst == "" || f.perms.allowedAt(at, canCreate))
 	})
 }
 
-// creatableThroughout reports whether every descendant of src that a COPY
-// carries over may be created at the same place under dst. It reads the
+// creatableThroughout returns [errDenied] unless every descendant of src that a
+// COPY carries over may be created at the same place under dst. It reads the
 // [permissionsFS] view, since a copy leaves behind the entries it omits, and
 // follows links, since a copy does.
-func (f permissionsFS) creatableThroughout(ctx context.Context, src, dst string) (bool, error) {
+func (f permissionsFS) creatableThroughout(ctx context.Context, src, dst string) error {
 	return walkAllowed(ctx, f, f.perms, src, dst, true, func(_, at string) bool {
 		return f.perms.allowedAt(at, canCreate)
 	})
@@ -103,53 +106,46 @@ func (f permissionsFS) creatableThroughout(ctx context.Context, src, dst string)
 
 func canCreate(p Permissions) bool { return p.Create }
 
-// walkAllowed reports whether allowed holds for every descendant of name in fs,
-// given its path and the same path under at. Link loops end in ELOOP.
-func walkAllowed(ctx context.Context, fs webdav.FileSystem, perms UserPermissions, name, at string, follow bool, allowed func(name, at string) bool) (bool, error) {
+// walkAllowed returns [errDenied] unless allowed holds for every descendant of
+// name in fs, given its path and the same path under at. Link loops end in ELOOP.
+func walkAllowed(ctx context.Context, fs webdav.FileSystem, perms UserPermissions, name, at string, follow bool, allowed func(name, at string) bool) error {
 	// Without rules, every descendant resolves to the same permissions as name.
 	if len(perms.Rules) == 0 && allowed(name, at) {
-		return true, nil
+		return nil
 	}
 
 	info, err := fs.Stat(ctx, name)
-	if err != nil {
-		if os.IsNotExist(err) {
-			// Nothing to walk; the request fails later on its own terms.
-			return true, nil
-		}
-
-		return false, err
-	}
-
-	if !info.IsDir() {
-		return true, nil
+	if os.IsNotExist(err) {
+		// Nothing to walk; the request fails later on its own terms.
+		return nil
+	} else if err != nil || !info.IsDir() {
+		return err
 	}
 
 	file, err := fs.OpenFile(ctx, name, os.O_RDONLY, 0)
 	if err != nil {
-		return false, err
+		return err
 	}
 
 	entries, err := file.Readdir(-1)
 	err = errors.Join(err, file.Close())
 	if err != nil {
-		return false, err
+		return err
 	}
 
 	for _, entry := range entries {
 		child, childAt := path.Join(name, entry.Name()), path.Join(at, entry.Name())
 
 		if !allowed(child, childAt) {
-			return false, nil
+			return errDenied
 		}
 
 		if entry.IsDir() || follow && entry.Mode()&os.ModeSymlink != 0 {
-			ok, err := walkAllowed(ctx, fs, perms, child, childAt, follow, allowed)
-			if !ok || err != nil {
-				return ok, err
+			if err := walkAllowed(ctx, fs, perms, child, childAt, follow, allowed); err != nil {
+				return err
 			}
 		}
 	}
 
-	return true, nil
+	return nil
 }
