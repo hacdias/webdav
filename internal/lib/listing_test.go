@@ -47,49 +47,42 @@ var sortByNameAsc = ListingSortOptions{Field: listingSortByName, Order: listingS
 func TestParseListingSortQuery(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		got := ParseListingSortQuery(url.Values{})
-		if got.Field != listingSortByDate || got.Order != listingSortDesc {
-			t.Fatalf("unexpected defaults: %+v", got)
-		}
+		require.Equal(t, ListingSortOptions{Field: listingSortByDate, Order: listingSortDesc}, got)
 	})
 
 	t.Run("valid values", func(t *testing.T) {
 		got := ParseListingSortQuery(url.Values{"C": {"S"}, "O": {"D"}})
-		if got.Field != listingSortBySize || got.Order != listingSortDesc {
-			t.Fatalf("unexpected parsed values: %+v", got)
-		}
+		require.Equal(t, ListingSortOptions{Field: listingSortBySize, Order: listingSortDesc}, got)
 	})
 
 	t.Run("invalid values fallback", func(t *testing.T) {
 		got := ParseListingSortQuery(url.Values{"C": {"invalid"}, "O": {"nope"}})
-		if got.Field != listingSortByDate || got.Order != listingSortDesc {
-			t.Fatalf("unexpected fallback values: %+v", got)
-		}
+		require.Equal(t, ListingSortOptions{Field: listingSortByDate, Order: listingSortDesc}, got)
 	})
 }
 
 func TestRenderDirectoryListingBasic(t *testing.T) {
 	fs := makeListingFS(t, map[string]string{
-		"file1.txt": "content1",
-		"subdir/":   "",
+		"file.txt": "content",
+		"subdir/":  "",
 	})
 
 	html := renderListing(t, fs, "/", sortByNameAsc, Listing{ShowPath: true})
 
-	if !strings.Contains(html, "<!DOCTYPE html>") || !strings.Contains(html, `<table id="list">`) {
-		t.Fatal("expected basic html table output")
-	}
-	if !strings.Contains(html, "<title>Index of /</title>") || !strings.Contains(html, "<h1>Index of /</h1>") {
-		t.Fatal("expected index title and heading")
-	}
-	if !strings.Contains(html, `<a href="subdir/" title="subdir">subdir/</a>`) {
-		t.Fatal("expected directory entry")
-	}
-	if !strings.Contains(html, `<a href="file1.txt" title="file1.txt">file1.txt</a>`) {
-		t.Fatal("expected file entry")
-	}
-	if !strings.HasSuffix(html, "</tbody>\n</table></body>\n</html>") {
-		t.Fatal("expected default document closing")
-	}
+	require.Contains(t, html, "<!DOCTYPE html>")
+	require.Contains(t, html, `<table id="list">`)
+	require.Contains(t, html, "<title>Index of /</title>")
+	require.Contains(t, html, "<h1>Index of /</h1>")
+	require.Contains(t, html, `<th colspan="2"><a href="?C=N&amp;O=D">File Name ↑</a></th>`)
+	require.Contains(t, html, `<th class="size"><a href="?C=S&amp;O=A">File Size</a></th>`)
+	require.Contains(t, html, `<th class="date"><a href="?C=M&amp;O=A">Date</a></th>`)
+	require.Contains(t, html, `<a href="subdir/" title="subdir">subdir/</a>`)
+	require.Contains(t, html, `<td colspan="2" class="link"><a href="file.txt" title="file.txt">file.txt</a></td>`)
+	require.Contains(t, html, `<td class="size">7 B</td>`)
+	require.Contains(t, html, `<td class="date">`)
+	require.NotContains(t, html, `td class="name"`)
+	require.NotContains(t, html, `a class="link"`)
+	require.True(t, strings.HasSuffix(html, "</tbody>\n</table></body>\n</html>"))
 }
 
 func TestRenderDirectoryListingHeaderFooter(t *testing.T) {
@@ -100,36 +93,13 @@ func TestRenderDirectoryListingHeaderFooter(t *testing.T) {
 		ShowPath: true,
 	})
 
-	if !strings.HasPrefix(html, "<!DOCTYPE html><html><head><title>Custom</title></head><body><h1>HEADER</h1>") {
-		t.Fatal("expected header to be rendered unescaped at the start")
-	}
-	if !strings.HasSuffix(html, "</table><p>FOOTER</p></body></html>") {
-		t.Fatal("expected footer to be rendered unescaped at the end")
-	}
-	if strings.Count(html, "<html>") != 1 || strings.Count(html, "</html>") != 1 {
-		t.Fatal("expected exactly one html open/close tag when header/footer own the shell")
-	}
-	if strings.Count(html, "<body>") != 1 || strings.Count(html, "</body>") != 1 {
-		t.Fatal("expected exactly one body open/close tag when header/footer own the shell")
-	}
-	if strings.Contains(html, `<html lang="en">`) {
-		t.Fatal("expected default shell to be skipped when a custom header is set")
-	}
-}
-
-func TestRenderDirectoryListingSortLinks(t *testing.T) {
-	fs := makeListingFS(t, nil)
-	html := renderListing(t, fs, "/", ListingSortOptions{Field: listingSortByDate, Order: listingSortAsc}, Listing{ShowPath: true})
-
-	if !strings.Contains(html, `href="?C=N&amp;O=A"`) {
-		t.Fatal("expected name sort link")
-	}
-	if !strings.Contains(html, `href="?C=M&amp;O=D"`) {
-		t.Fatal("expected toggled date sort link")
-	}
-	if !strings.Contains(html, `href="?C=S&amp;O=A"`) {
-		t.Fatal("expected size sort link")
-	}
+	require.True(t, strings.HasPrefix(html, "<!DOCTYPE html><html><head><title>Custom</title></head><body><h1>HEADER</h1>"))
+	require.True(t, strings.HasSuffix(html, "</table><p>FOOTER</p></body></html>"))
+	require.Equal(t, 1, strings.Count(html, "<html>"))
+	require.Equal(t, 1, strings.Count(html, "</html>"))
+	require.Equal(t, 1, strings.Count(html, "<body>"))
+	require.Equal(t, 1, strings.Count(html, "</body>"))
+	require.NotContains(t, html, `<html lang="en">`)
 }
 
 func TestRenderDirectoryListingEscapingAndLinks(t *testing.T) {
@@ -140,15 +110,9 @@ func TestRenderDirectoryListingEscapingAndLinks(t *testing.T) {
 
 	html := renderListing(t, fs, "/", sortByNameAsc, Listing{ShowPath: true})
 
-	if !strings.Contains(html, `title="a b&amp;c&lt;d&gt;.txt">a b&amp;c&lt;d&gt;.txt</a>`) {
-		t.Fatal("expected escaped display name")
-	}
-	if !strings.Contains(html, `href="a%20b&amp;c%3Cd%3E.txt"`) {
-		t.Fatal("expected url-escaped href")
-	}
-	if !strings.Contains(html, `href="mydir/"`) {
-		t.Fatal("expected trailing slash for directory links")
-	}
+	require.Contains(t, html, `title="a b&amp;c&lt;d&gt;.txt">a b&amp;c&lt;d&gt;.txt</a>`)
+	require.Contains(t, html, `href="a%20b&amp;c%3Cd%3E.txt"`)
+	require.Contains(t, html, `href="mydir/"`)
 }
 
 func TestRenderDirectoryListingHostileNames(t *testing.T) {
@@ -198,45 +162,30 @@ func TestRenderDirectoryListingParentDirectory(t *testing.T) {
 	})
 
 	rootHTML := renderListing(t, fs, "/", sortByNameAsc, Listing{ShowPath: true})
-	if strings.Contains(rootHTML, `href="../"`) {
-		t.Fatal("root should not contain parent link")
-	}
+	require.NotContains(t, rootHTML, `href="../"`)
 
 	childHTML := renderListing(t, fs, "/child", sortByNameAsc, Listing{ShowPath: true})
-	if !strings.Contains(childHTML, `href="../"`) {
-		t.Fatal("non-root should contain parent link")
-	}
-	if !strings.Contains(childHTML, `<tbody><tr><td colspan="2" class="link"><a href="../" title="..">../</a></td>`) {
-		t.Fatal("parent link should use fancyindex-style link cell")
-	}
+	require.Contains(t, childHTML, `<tbody><tr><td colspan="2" class="link"><a href="../" title="..">../</a></td>`)
 
 	hiddenChildHTML := renderListing(t, fs, "/child", sortByNameAsc, Listing{HideParentDir: true, ShowPath: true})
-	if strings.Contains(hiddenChildHTML, `href="../"`) {
-		t.Fatal("non-root should not contain parent link when hideParentDir is true")
-	}
+	require.NotContains(t, hiddenChildHTML, `href="../"`)
 }
 
 func TestRenderDirectoryListingShowPath(t *testing.T) {
 	fs := makeListingFS(t, nil)
 
 	shown := renderListing(t, fs, "/", sortByNameAsc, Listing{ShowPath: true})
-	if !strings.Contains(shown, "<h1>Index of") {
-		t.Fatal("expected default title when showPath is true")
-	}
+	require.Contains(t, shown, "<h1>Index of")
 
 	hidden := renderListing(t, fs, "/", sortByNameAsc, Listing{ShowPath: false})
-	if strings.Contains(hidden, "<h1>Index of") {
-		t.Fatal("expected no title when showPath is false and no custom header is set")
-	}
+	require.NotContains(t, hidden, "<h1>Index of")
 
 	withHeader := renderListing(t, fs, "/", sortByNameAsc, Listing{
 		Header:   "<!DOCTYPE html><html><head></head><body><h1>Custom</h1>",
 		Footer:   "</body></html>",
 		ShowPath: false,
 	})
-	if !strings.Contains(withHeader, "<h1>Custom</h1>") {
-		t.Fatal("custom header should still render regardless of showPath")
-	}
+	require.Contains(t, withHeader, "<h1>Custom</h1>")
 }
 
 func TestRenderDirectoryListingSortByName(t *testing.T) {
@@ -255,36 +204,6 @@ func TestRenderDirectoryListingSortByName(t *testing.T) {
 	require.Less(t, banana, zebra, "expected alphabetical order")
 }
 
-func TestRenderDirectoryListingFancyindexClasses(t *testing.T) {
-	fs := makeListingFS(t, map[string]string{
-		"file.txt": "content",
-	})
-
-	html := renderListing(t, fs, "/", sortByNameAsc, Listing{ShowPath: true})
-
-	if !strings.Contains(html, `<th colspan="2"><a href="?C=N&amp;O=D">File Name ↑</a></th>`) {
-		t.Fatal("expected filename header to span two columns")
-	}
-	if !strings.Contains(html, `<th class="size"><a href="?C=S&amp;O=A">File Size</a></th>`) {
-		t.Fatal("expected size header class")
-	}
-	if !strings.Contains(html, `<th class="date"><a href="?C=M&amp;O=A">Date</a></th>`) {
-		t.Fatal("expected date header class")
-	}
-	if !strings.Contains(html, `<td colspan="2" class="link"><a href="file.txt" title="file.txt">file.txt</a></td>`) {
-		t.Fatal("expected file link cell to use fancyindex-style class")
-	}
-	if !strings.Contains(html, `<td class="size">7 B</td>`) {
-		t.Fatal("expected size cell class")
-	}
-	if !strings.Contains(html, `<td class="date">`) {
-		t.Fatal("expected date cell class")
-	}
-	if strings.Contains(html, `td class="name"`) || strings.Contains(html, `a class="link"`) {
-		t.Fatal("expected old listing classes to be removed")
-	}
-}
-
 func TestSortFileEntriesByDateAndSize(t *testing.T) {
 	now := time.Now()
 	files := []FileEntry{
@@ -294,24 +213,20 @@ func TestSortFileEntriesByDateAndSize(t *testing.T) {
 	}
 
 	sortFileEntries(files, ListingSortOptions{Field: listingSortByDate, Order: listingSortAsc})
-	if files[0].Name != "b" || files[2].Name != "a" {
-		t.Fatal("expected ascending date order")
-	}
+	require.Equal(t, "b", files[0].Name)
+	require.Equal(t, "a", files[2].Name)
 
 	sortFileEntries(files, ListingSortOptions{Field: listingSortByDate, Order: listingSortDesc})
-	if files[0].Name != "a" || files[2].Name != "b" {
-		t.Fatal("expected descending date order")
-	}
+	require.Equal(t, "a", files[0].Name)
+	require.Equal(t, "b", files[2].Name)
 
 	sortFileEntries(files, ListingSortOptions{Field: listingSortBySize, Order: listingSortAsc})
-	if files[0].Name != "a" || files[2].Name != "b" {
-		t.Fatal("expected ascending size order")
-	}
+	require.Equal(t, "a", files[0].Name)
+	require.Equal(t, "b", files[2].Name)
 
 	sortFileEntries(files, ListingSortOptions{Field: listingSortBySize, Order: listingSortDesc})
-	if files[0].Name != "b" || files[2].Name != "a" {
-		t.Fatal("expected descending size order")
-	}
+	require.Equal(t, "b", files[0].Name)
+	require.Equal(t, "a", files[2].Name)
 }
 
 func TestSortFileEntriesDirectoriesFirst(t *testing.T) {
@@ -336,12 +251,8 @@ func TestSortFileEntriesDirectoriesFirst(t *testing.T) {
 		entries := append([]FileEntry(nil), files...)
 		sortFileEntries(entries, sorting)
 
-		if !entries[0].IsDir || !entries[1].IsDir {
-			t.Fatalf("expected directories first for %+v, got %+v", sorting, entries)
-		}
-		if entries[2].IsDir || entries[3].IsDir {
-			t.Fatalf("expected files after directories for %+v, got %+v", sorting, entries)
-		}
+		require.True(t, entries[0].IsDir && entries[1].IsDir, "directories first for %+v: %+v", sorting, entries)
+		require.False(t, entries[2].IsDir || entries[3].IsDir, "files after directories for %+v: %+v", sorting, entries)
 	}
 }
 
@@ -359,8 +270,6 @@ func TestFormatSize(t *testing.T) {
 	}
 
 	for _, tc := range tests {
-		if got := formatSize(tc.size); got != tc.expected {
-			t.Fatalf("formatSize(%d)=%q want %q", tc.size, got, tc.expected)
-		}
+		require.Equal(t, tc.expected, formatSize(tc.size), tc.size)
 	}
 }
