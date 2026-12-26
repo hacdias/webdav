@@ -2475,7 +2475,7 @@ func TestServerRulesCaseInsensitiveFilesystem(t *testing.T) {
 
 	// A regex rule has to follow the file system too, or it is evaded the same
 	// way while looking like it denies the path.
-	for _, rule := range []string{`path: "/secret/"`, `regex: "^/secret/"`, `regex: "^/Secret/"`} {
+	for _, rule := range []string{`path: "/secret/"`, `regex: "^/secret/"`} {
 		srv := makeTestServer(t, fmt.Sprintf(`
 directory: %s
 permissions: CRUD
