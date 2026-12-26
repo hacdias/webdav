@@ -40,13 +40,14 @@ func makeTestDirectory(t *testing.T, m map[string][]byte) string {
 	return dir
 }
 
-func makeTestServer(t *testing.T, yamlConfig string) *httptest.Server {
-	cfg := writeAndParseConfig(t, yamlConfig, ".yml")
-
-	handler, err := NewHandler(cfg)
+func makeTestHandler(t *testing.T, yamlConfig string) http.Handler {
+	handler, err := NewHandler(writeAndParseConfig(t, yamlConfig, ".yml"))
 	require.NoError(t, err)
+	return handler
+}
 
-	srv := httptest.NewServer(handler)
+func makeTestServer(t *testing.T, yamlConfig string) *httptest.Server {
+	srv := httptest.NewServer(makeTestHandler(t, yamlConfig))
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -695,8 +696,7 @@ func TestServerHSTS(t *testing.T) {
 		"true":                            "max-age=31536000",
 		`"max-age=60; includeSubDomains"`: "max-age=60; includeSubDomains",
 	} {
-		handler, err := NewHandler(writeAndParseConfig(t, fmt.Sprintf("directory: %s\nhsts: %s", t.TempDir(), value), ".yml"))
-		require.NoError(t, err)
+		handler := makeTestHandler(t, fmt.Sprintf("directory: %s\nhsts: %s", t.TempDir(), value))
 
 		for _, srv := range []*httptest.Server{httptest.NewServer(handler), httptest.NewTLSServer(handler)} {
 			resp, err := srv.Client().Get(srv.URL)
