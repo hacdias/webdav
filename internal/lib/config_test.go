@@ -190,7 +190,7 @@ users:
 		check(t, cfg)
 	})
 
-	t.Run("`TOML", func(t *testing.T) {
+	t.Run("TOML", func(t *testing.T) {
 		content := `
 directory = "/"
 permissions = "CR"
