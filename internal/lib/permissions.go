@@ -16,7 +16,8 @@ type Rule struct {
 	Path        string
 	Regex       *regexp.Regexp
 
-	foldRegex *regexp.Regexp
+	foldRegex  *regexp.Regexp
+	foldedPath string
 }
 
 func (r *Rule) Validate() error {
@@ -31,6 +32,7 @@ func (r *Rule) Validate() error {
 	// Rules match cleaned request paths, so they are cleaned the same way.
 	if r.Path != "" {
 		r.Path = cleanPath(r.Path)
+		r.foldedPath = foldPath(r.Path)
 	}
 
 	// Folding the path alone cannot match a pattern written with upper case.
@@ -62,7 +64,7 @@ func (r *Rule) Matches(path string, caseInsensitive bool) bool {
 	}
 
 	if caseInsensitive {
-		return underPath(foldPath(path), foldPath(r.Path))
+		return underPath(foldPath(path), r.foldedPath)
 	}
 
 	return underPath(path, r.Path)
@@ -83,7 +85,7 @@ func (r *Rule) matchesCollection(path string, caseInsensitive bool) bool {
 	}
 
 	if caseInsensitive {
-		return foldPath(path) == foldPath(strings.TrimSuffix(r.Path, "/"))
+		return foldPath(path) == strings.TrimSuffix(r.foldedPath, "/")
 	}
 
 	return path == strings.TrimSuffix(r.Path, "/")

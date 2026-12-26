@@ -15,6 +15,7 @@ func TestRuleMatchesFolding(t *testing.T) {
 	t.Parallel()
 
 	rule := &Rule{Path: "/pub/"}
+	require.NoError(t, rule.Validate())
 
 	// Exact comparison: on a case-sensitive file system "/PUB/" is a different
 	// directory, which a rule granting "/pub/" must not reach.
@@ -37,18 +38,23 @@ func TestRuleMatchesFolding(t *testing.T) {
 		"/ss/":     "/ß/x.txt",
 		"/fi/":     "/ﬁ/x.txt",
 	} {
-		require.True(t, (&Rule{Path: rule}).Matches(path, true), path)
-		require.False(t, (&Rule{Path: rule}).Matches(path, false), path)
+		r := &Rule{Path: rule}
+		require.NoError(t, r.Validate())
+		require.True(t, r.Matches(path, true), path)
+		require.False(t, r.Matches(path, false), path)
 	}
 
 	// APFS keeps İ apart from I, though it lower cases to i.
-	require.False(t, (&Rule{Path: "/i/"}).Matches("/İ/x.txt", true))
+	dotted := &Rule{Path: "/i/"}
+	require.NoError(t, dotted.Validate())
+	require.False(t, dotted.Matches("/İ/x.txt", true))
 }
 
 func TestRuleMatchesWholeSegments(t *testing.T) {
 	t.Parallel()
 
 	rule := &Rule{Path: "/alice"}
+	require.NoError(t, rule.Validate())
 	for _, caseInsensitive := range []bool{false, true} {
 		require.True(t, rule.Matches("/alice", caseInsensitive))
 		require.True(t, rule.Matches("/alice/", caseInsensitive))
@@ -71,6 +77,7 @@ func TestRuleMatchesNormalization(t *testing.T) {
 	)
 
 	rule := &Rule{Path: nfc}
+	require.NoError(t, rule.Validate())
 
 	// A file system ignoring case treats these spellings as one file too, so
 	// folding has to normalize or the rule is evaded by retyping it.
@@ -82,6 +89,7 @@ func TestRuleMatchesCollectionFolding(t *testing.T) {
 	t.Parallel()
 
 	rule := &Rule{Path: "/c/"}
+	require.NoError(t, rule.Validate())
 
 	require.True(t, rule.matchesCollection("/c", false))
 	require.False(t, rule.matchesCollection("/C", false))
