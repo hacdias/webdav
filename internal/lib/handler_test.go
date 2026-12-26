@@ -2504,6 +2504,66 @@ func TestServerMoveSubmittingSourceToken(t *testing.T) {
 	lock("/original.txt")
 }
 
+// TestServerDestinationIsSource covers a destination naming the source itself,
+// which upstream removed before moving or copying onto it.
+func TestServerDestinationIsSource(t *testing.T) {
+	t.Parallel()
+
+	for name, config := range map[string]string{
+		"directory":   "directory: %s",
+		"directories": "directories:\n  - m: %s",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := makeTestDirectory(t, map[string][]byte{
+				"readme.md":  []byte("readme"),
+				"docs/a.txt": []byte("a"),
+			})
+
+			srv := makeTestServer(t, fmt.Sprintf(config, dir)+"\npermissions: CRUD")
+			defer srv.Close()
+
+			base := srv.URL
+			if name == "directories" {
+				base += "/m"
+			}
+
+			// A trailing slash names the same folder on any disk.
+			code, _ := doRequest(t, "COPY", base+"/docs/", "", "", map[string]string{"Destination": base + "/docs"}, "")
+			require.Equal(t, http.StatusForbidden, code)
+			require.FileExists(t, filepath.Join(dir, "docs", "a.txt"))
+
+			if _, err := os.Stat(filepath.Join(dir, "README.md")); err != nil {
+				t.Skip("backing file system distinguishes path case")
+			}
+
+			for src, dst := range map[string]string{"/readme.md": "/README.md", "/docs/": "/DOCS/"} {
+				code, _ = doRequest(t, "COPY", base+src, "", "", map[string]string{"Destination": base + dst}, "")
+				require.Equal(t, http.StatusForbidden, code, src)
+
+				code, _ = doRequest(t, "MOVE", base+src, "", "", map[string]string{
+					"Destination": base + dst,
+					"Overwrite":   "T",
+				}, "")
+				require.Equal(t, http.StatusCreated, code, src)
+			}
+
+			entries, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			var names []string
+			for _, entry := range entries {
+				names = append(names, entry.Name())
+			}
+			require.ElementsMatch(t, []string{"README.md", "DOCS"}, names)
+
+			data, err := os.ReadFile(filepath.Join(dir, "DOCS", "a.txt"))
+			require.NoError(t, err)
+			require.Equal(t, "a", string(data))
+		})
+	}
+}
+
 // TestServerRulesCaseInsensitiveFilesystem covers a rule being evaded by asking
 // for a differently cased spelling of the same file.
 func TestServerRulesCaseInsensitiveFilesystem(t *testing.T) {

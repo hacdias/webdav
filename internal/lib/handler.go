@@ -1,6 +1,7 @@
 package lib
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"io"
@@ -542,6 +543,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "PROPFIND" {
 		handler.FileSystem = propfindFS{FileSystem: handler.FileSystem, infos: map[string]os.FileInfo{}}
 	}
+
+	// Upstream removes an existing destination first, which on a case-insensitive
+	// disk can be the source under another spelling.
+	if (r.Method == "MOVE" || r.Method == "COPY") && req.destination != "" && user.sameEntry(req.path, req.destination) {
+		if r.Method == "COPY" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		handler.FileSystem = renameFS{FileSystem: handler.FileSystem, dst: req.destination}
+	}
 	handler.ServeHTTP(w, r)
 }
 
@@ -620,4 +631,45 @@ type responseWriterNoBody struct {
 
 func (w responseWriterNoBody) Write(data []byte) (int, error) {
 	return len(data), nil
+}
+
+// sameEntry reports whether the request paths a and b name one entry on disk,
+// as names differing only in case do on a case-insensitive one.
+func (p UserPermissions) sameEntry(a, b string) bool {
+	pa, okA := p.backingPath(a)
+	pb, okB := p.backingPath(b)
+	if !okA || !okB || foldPath(pa) != foldPath(pb) {
+		return false
+	}
+
+	infoA, errA := os.Lstat(pa)
+	infoB, errB := os.Lstat(pb)
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
+}
+
+// backingPath returns where the request path name is stored on disk.
+func (p UserPermissions) backingPath(name string) (string, bool) {
+	if !p.useDirectories {
+		return filepath.Join(p.Directory, filepath.FromSlash(cleanName(name))), true
+	}
+
+	mount, rest, err := multiDir{mounts: p.Directories}.resolve(name)
+	if err != nil {
+		return "", false
+	}
+	return mount.filePath(rest), true
+}
+
+// renameFS answers a MOVE's destination as missing, so [webdav.Handler]
+// renames the source onto it rather than removing it first.
+type renameFS struct {
+	webdav.FileSystem
+	dst string
+}
+
+func (f renameFS) Stat(ctx context.Context, name string) (os.FileInfo, error) {
+	if cleanName(name) == cleanName(f.dst) {
+		return nil, os.ErrNotExist
+	}
+	return f.FileSystem.Stat(ctx, name)
 }
