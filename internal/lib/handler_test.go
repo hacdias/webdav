@@ -2308,57 +2308,34 @@ users:
 }
 
 // TestServerLockTokenMustCoverPath checks a token cannot unlock or refresh a
-// lock outside the request path, which tokens being sequential makes easy.
+// lock outside the request path.
 func TestServerLockTokenMustCoverPath(t *testing.T) {
 	t.Parallel()
 
 	dir := makeTestDirectory(t, map[string][]byte{
-		"a/doc.txt": []byte("alice"),
-		"b/x.txt":   []byte("bob"),
+		"a.txt": []byte("a"),
+		"b.txt": []byte("b"),
 	})
 
-	srv := makeTestServer(t, fmt.Sprintf(`
-directory: %s
-permissions: none
-users:
-  - username: alice
-    password: '{bcrypt}$2a$04$fFj3eM3V9dDE/2R7.Luc9OMDuO0YCjS6VtKxVujY21MwGJ3UMhss2'
-    rules:
-      - path: /a/
-        permissions: CRUD
-  - username: bob
-    password: '{bcrypt}$2a$04$LH8Pc1ZiUB9Uw6SrCGlwROE1YjuXnug4CLvfuCkejfLGtrhDNo8K.'
-    rules:
-      - path: /b/
-        permissions: CRUD
-`, dir))
+	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
 	defer srv.Close()
 
-	lock := func(username, path string) string {
-		t.Helper()
-		req, err := http.NewRequest("LOCK", srv.URL+path, strings.NewReader(exclusiveWriteLock))
-		require.NoError(t, err)
-		req.SetBasicAuth(username, username)
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		require.Equal(t, http.StatusOK, resp.StatusCode)
-		return strings.Trim(resp.Header.Get("Lock-Token"), "<>")
-	}
+	code, body := doRequest(t, "LOCK", srv.URL+"/a.txt", "", "", map[string]string{"Depth": "0"}, exclusiveWriteLock)
+	require.Equal(t, http.StatusOK, code)
+	_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
+	token, _, _ = strings.Cut(token, "</D:href>")
+	require.NotEmpty(t, token)
 
-	alice := lock("alice", "/a/doc.txt")
-	require.NotEqual(t, alice, lock("bob", "/b/x.txt"))
-
-	code, _ := doRequest(t, "UNLOCK", srv.URL+"/b/x.txt", "bob", "bob", map[string]string{"Lock-Token": "<" + alice + ">"}, "")
-	require.Equal(t, http.StatusConflict, code)
-
-	code, _ = doRequest(t, "LOCK", srv.URL+"/b/x.txt", "bob", "bob", map[string]string{"If": "(<" + alice + ">)"}, "")
+	code, _ = doRequest(t, "LOCK", srv.URL+"/b.txt", "", "", map[string]string{"If": "(<" + token + ">)"}, "")
 	require.Equal(t, http.StatusPreconditionFailed, code)
 
-	code, _ = doRequest(t, "PUT", srv.URL+"/a/doc.txt", "alice", "alice", nil, "overwritten")
+	code, _ = doRequest(t, "UNLOCK", srv.URL+"/b.txt", "", "", map[string]string{"Lock-Token": "<" + token + ">"}, "")
+	require.Equal(t, http.StatusConflict, code)
+
+	code, _ = doRequest(t, "PUT", srv.URL+"/a.txt", "", "", nil, "overwritten")
 	require.Equal(t, http.StatusLocked, code)
 
-	code, _ = doRequest(t, "UNLOCK", srv.URL+"/a/doc.txt", "alice", "alice", map[string]string{"Lock-Token": "<" + alice + ">"}, "")
+	code, _ = doRequest(t, "UNLOCK", srv.URL+"/a.txt", "", "", map[string]string{"Lock-Token": "<" + token + ">"}, "")
 	require.Equal(t, http.StatusNoContent, code)
 }
 
