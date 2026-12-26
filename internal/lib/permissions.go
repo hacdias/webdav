@@ -188,7 +188,7 @@ func (p *UserPermissions) Validate() error {
 	}
 
 	// Mounts may be missing, such as a disk not plugged in.
-	if p.useDirectories || len(p.Directories) > 0 {
+	if p.useDirectories {
 		if err := (&p.Directories).Validate(); err != nil {
 			return fmt.Errorf("invalid permissions: %w", err)
 		}
@@ -220,7 +220,7 @@ func (p *UserPermissions) Validate() error {
 // regardless of case. Mounts spread over volumes that differ all fold, which
 // keeps deny rules effective on the case-insensitive ones.
 func (p *UserPermissions) hasCaseInsensitiveBacking() bool {
-	if p.useDirectories || len(p.Directories) > 0 {
+	if p.useDirectories {
 		for _, mount := range p.Directories {
 			if caseInsensitiveFS(mount.Path) {
 				return true
