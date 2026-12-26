@@ -805,13 +805,11 @@ users:
 
 	writeAndParseConfigWithError(t, content, ".yml", `invalid user "{env}USER1_USERNAME": username environment variable is empty`)
 
-	err := os.Setenv("USER1_USERNAME", "admin")
-	require.NoError(t, err)
+	t.Setenv("USER1_USERNAME", "admin")
 
 	writeAndParseConfigWithError(t, content, ".yml", "password environment variable is empty")
 
-	err = os.Setenv("USER1_PASSWORD", "{bcrypt}$2a$04$kzmQjPdPRYQ3i.UuJ1UaReSy8FpNxH3UherO0/1BS34jASDnEuRrq")
-	require.NoError(t, err)
+	t.Setenv("USER1_PASSWORD", "{bcrypt}$2a$04$kzmQjPdPRYQ3i.UuJ1UaReSy8FpNxH3UherO0/1BS34jASDnEuRrq")
 
 	cfg := writeAndParseConfig(t, content, ".yaml")
 	require.NoError(t, cfg.Validate())
