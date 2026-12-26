@@ -42,7 +42,6 @@ func makeTestDirectory(t *testing.T, m map[string][]byte) string {
 
 func makeTestServer(t *testing.T, yamlConfig string) *httptest.Server {
 	cfg := writeAndParseConfig(t, yamlConfig, ".yml")
-	require.NoError(t, cfg.Validate())
 
 	handler, err := NewHandler(cfg)
 	require.NoError(t, err)

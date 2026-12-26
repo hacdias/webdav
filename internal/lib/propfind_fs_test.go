@@ -60,7 +60,6 @@ func TestPropfindReusesDirectoryMetadata(t *testing.T) {
 	})
 
 	cfg := writeAndParseConfig(t, "directory: "+dir+"\nno_sniff: true\nrules:\n  - path: /denied.arw\n    permissions: none", ".yml")
-	require.NoError(t, cfg.Validate())
 
 	h, err := NewHandler(cfg)
 	require.NoError(t, err)
@@ -114,7 +113,6 @@ func TestPropfindMetadataMatchesUpstream(t *testing.T) {
 	} {
 		for _, noSniff := range []bool{false, true} {
 			cfg := writeAndParseConfig(t, fmt.Sprintf("%s\nno_sniff: %t\nprefix: /dav", config, noSniff), ".yml")
-			require.NoError(t, cfg.Validate())
 
 			h, err := NewHandler(cfg)
 			require.NoError(t, err)

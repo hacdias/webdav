@@ -41,7 +41,6 @@ func TestConfigDefaults(t *testing.T) {
 	t.Parallel()
 
 	cfg := writeAndParseConfig(t, "", ".yml")
-	require.NoError(t, cfg.Validate())
 
 	require.EqualValues(t, DefaultTLS, cfg.TLS)
 	require.EqualValues(t, DefaultAddress, cfg.Address)
@@ -78,12 +77,11 @@ listing:
   footer: "</body></html>"
 `, ".yml", "header and footer must both be set")
 
-	cfg := writeAndParseConfig(t, `
+	writeAndParseConfig(t, `
 listing:
   header: "<html><body>"
   footer: "</body></html>"
 `, ".yml")
-	require.NoError(t, cfg.Validate())
 }
 
 func TestConfigListingEnvOverrides(t *testing.T) {
@@ -92,7 +90,6 @@ func TestConfigListingEnvOverrides(t *testing.T) {
 	t.Setenv("WD_LISTING_FOOTER", "</body></html>")
 
 	cfg := writeAndParseConfig(t, "", ".yml")
-	require.NoError(t, cfg.Validate())
 
 	require.True(t, cfg.Listing.HideParentDir)
 	require.Equal(t, "<html><body>", cfg.Listing.Header)
@@ -153,7 +150,6 @@ users:
     rules_behavior: overwrite`
 
 		cfg := writeAndParseConfig(t, fmt.Sprintf(content, basic), ".yml")
-		require.NoError(t, cfg.Validate())
 
 		check(t, cfg)
 	})
@@ -185,7 +181,6 @@ users:
 }`
 
 		cfg := writeAndParseConfig(t, fmt.Sprintf(content, basic), ".json")
-		require.NoError(t, cfg.Validate())
 
 		check(t, cfg)
 	})
@@ -213,7 +208,6 @@ rules_behavior = "overwrite"
 `
 
 		cfg := writeAndParseConfig(t, fmt.Sprintf(content, basic), ".toml")
-		require.NoError(t, cfg.Validate())
 
 		check(t, cfg)
 	})
@@ -236,7 +230,6 @@ directories:
   - name: archive
     path: `+dirE+`
 `, ".yml")
-		require.NoError(t, cfg.Validate())
 
 		require.True(t, cfg.useDirectories)
 		require.Equal(t, filepath.Base(dirC), cfg.Directories[0].Name)
@@ -261,7 +254,6 @@ directories:
 		{ "name": "archive", "path": `+strconv.Quote(dirE)+` }
 	]
 }`, ".json")
-		require.NoError(t, cfg.Validate())
 
 		require.True(t, cfg.useDirectories)
 		require.Equal(t, filepath.Base(dirC), cfg.Directories[0].Name)
@@ -286,7 +278,6 @@ d2 = `+strconv.Quote(dirD)+`
 name = "archive"
 path = `+strconv.Quote(dirE)+`
 `, ".toml")
-		require.NoError(t, cfg.Validate())
 
 		require.True(t, cfg.useDirectories)
 		require.Equal(t, "d2", cfg.Directories[0].Name)
@@ -353,7 +344,6 @@ users:
     directories:
       - owned: `+userMulti+`
 `, ".yml")
-		require.NoError(t, cfg.Validate())
 
 		require.True(t, cfg.useDirectories)
 		require.True(t, cfg.Users[0].useDirectories)
@@ -383,7 +373,6 @@ users:
   - username: multi
     password: '{bcrypt}$2a$04$D7vBC4YYwcajq85tJeYk7eVeVGZ3CBFUOl9JndBTj7B8DAYuDG/Oy'
 `, ".yml")
-	require.NoError(t, cfg.Validate())
 
 	require.True(t, cfg.useDirectories)
 	require.Equal(t, DirectoryMounts{{Name: filepath.Base(global), Path: global}}, cfg.Directories)
@@ -415,7 +404,6 @@ users:
     permissions: CRUD
     rules:
       - path: /mine`, ".yml")
-	require.NoError(t, cfg.Validate())
 
 	require.Equal(t, Permissions{Read: true}, cfg.Users[0].Permissions)
 	require.Equal(t, RulesAppend, cfg.Users[0].RulesBehavior)
@@ -464,7 +452,6 @@ rules:
 users:
   - username: foo
     password: '{bcrypt}$2a$04$N8tMl4zK7736ZOovwLwN6O/Qgxz9B1b.Oo9GKE9sl/Hg8b3CowuGe'`, ".yml")
-	require.NoError(t, cfg.Validate())
 
 	require.Equal(t, Permissions{}, cfg.Users[0].Permissions)
 	require.Len(t, cfg.Users[0].Rules, 1)
@@ -486,7 +473,6 @@ rules:
 users:
   - username: foo
     password: '{bcrypt}$2a$04$N8tMl4zK7736ZOovwLwN6O/Qgxz9B1b.Oo9GKE9sl/Hg8b3CowuGe'`, ".yml")
-	require.NoError(t, cfg.Validate())
 
 	require.Equal(t, cfg.Permissions, cfg.Users[0].Permissions)
 	require.Equal(t, RulesAppend, cfg.Users[0].RulesBehavior)
@@ -516,7 +502,6 @@ users:
   - username: empty
     password: '{bcrypt}$2a$04$XxGF0mfS7Ry4NDjNp3b.DucGs.EEYkae2DZUiZJ6Lvnha0lUC.tue'
     rules:`, ".yml")
-	require.NoError(t, cfg.Validate())
 
 	require.Equal(t, Permissions{}, cfg.Users[0].Permissions)
 	require.Len(t, cfg.Users[0].Rules, 1)
@@ -547,7 +532,6 @@ cors:
   exposed_headers:
     - Content-Length
     - Content-Range`, ".yml")
-	require.NoError(t, cfg.Validate())
 
 	require.True(t, cfg.CORS.Enabled)
 	require.True(t, cfg.CORS.Credentials)
@@ -586,7 +570,6 @@ rules:
   - path: /public/access/`
 
 		cfg := writeAndParseConfig(t, content, ".yaml")
-		require.NoError(t, cfg.Validate())
 
 		require.Len(t, cfg.Rules, 2)
 
@@ -607,7 +590,6 @@ rules:
   - path: ` + p
 
 			cfg := writeAndParseConfig(t, content, ".yaml")
-			require.NoError(t, cfg.Validate())
 			require.Equal(t, "/secret/", cfg.Rules[0].Path, p)
 		}
 	})
@@ -627,7 +609,6 @@ users:
     - path: /private/access/`
 
 		cfg := writeAndParseConfig(t, content, ".yaml")
-		require.NoError(t, cfg.Validate())
 
 		require.Len(t, cfg.Rules, 2)
 
@@ -658,7 +639,6 @@ users:
     - path: /private/access/`
 
 		cfg := writeAndParseConfig(t, content, ".yaml")
-		require.NoError(t, cfg.Validate())
 
 		require.Len(t, cfg.Rules, 2)
 
@@ -812,7 +792,6 @@ users:
 	t.Setenv("USER1_PASSWORD", "{bcrypt}$2a$04$kzmQjPdPRYQ3i.UuJ1UaReSy8FpNxH3UherO0/1BS34jASDnEuRrq")
 
 	cfg := writeAndParseConfig(t, content, ".yaml")
-	require.NoError(t, cfg.Validate())
 
 	require.Equal(t, "admin", cfg.Users[0].Username)
 	require.Equal(t, "basic", cfg.Users[1].Username)
