@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -18,11 +17,7 @@ import (
 // directory, so without this the two layers disagree on which file a request
 // names and a rule can be bypassed with e.g. "/public/../secret/file.txt".
 func cleanPath(p string) string {
-	if !strings.HasPrefix(p, "/") {
-		p = "/" + p
-	}
-
-	cleaned := path.Clean(p)
+	cleaned := cleanName(p)
 
 	// path.Clean drops the trailing slash, but rules are prefix matches and are
 	// commonly written with one, such as "/c/". Dropping it would stop a request
