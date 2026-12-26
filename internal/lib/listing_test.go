@@ -149,7 +149,7 @@ func TestRenderDirectoryListingEscapesPath(t *testing.T) {
 		"<b>dir/": "",
 	})
 
-	html := renderListing(t, fs, "/<b>dir", sortByNameAsc, Listing{ShowPath: true})
+	html := renderListing(t, fs, "/<b>dir/", sortByNameAsc, Listing{ShowPath: true})
 
 	require.NotContains(t, html, "<b>")
 	require.Contains(t, html, "<title>Index of /&lt;b&gt;dir/</title>")
@@ -164,10 +164,10 @@ func TestRenderDirectoryListingParentDirectory(t *testing.T) {
 	rootHTML := renderListing(t, fs, "/", sortByNameAsc, Listing{ShowPath: true})
 	require.NotContains(t, rootHTML, `href="../"`)
 
-	childHTML := renderListing(t, fs, "/child", sortByNameAsc, Listing{ShowPath: true})
+	childHTML := renderListing(t, fs, "/child/", sortByNameAsc, Listing{ShowPath: true})
 	require.Contains(t, childHTML, `<tbody><tr><td colspan="2" class="link"><a href="../" title="..">../</a></td>`)
 
-	hiddenChildHTML := renderListing(t, fs, "/child", sortByNameAsc, Listing{HideParentDir: true, ShowPath: true})
+	hiddenChildHTML := renderListing(t, fs, "/child/", sortByNameAsc, Listing{HideParentDir: true, ShowPath: true})
 	require.NotContains(t, hiddenChildHTML, `href="../"`)
 }
 

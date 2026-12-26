@@ -8,7 +8,6 @@ import (
 	"html/template"
 	"net/url"
 	"os"
-	"path"
 	"sort"
 	"strings"
 	"time"
@@ -118,7 +117,7 @@ func RenderListing(ctx context.Context, fs webdav.FileSystem, dirPath string, so
 	sortFileEntries(files, sorting)
 
 	page := listingPage{
-		Path:       normalizeCollectionPath(dirPath),
+		Path:       dirPath,
 		ShowPath:   listing.ShowPath,
 		ShowParent: dirPath != "/" && !listing.HideParentDir,
 		Header:     template.HTML(listing.Header),
@@ -189,44 +188,18 @@ func sortFileEntries(files []FileEntry, sorting ListingSortOptions) {
 	})
 }
 
-func listingSortLink(field ListingSortField, current ListingSortOptions) string {
-	order := listingSortAsc
-	if current.Field == field {
-		if current.Order == listingSortAsc {
-			order = listingSortDesc
-		} else {
-			order = listingSortAsc
-		}
-	}
-
-	return fmt.Sprintf("?C=%s&O=%s", field, order)
-}
-
-func listingSortLabel(label string, field ListingSortField, current ListingSortOptions) string {
-	if current.Field != field {
-		return label
-	}
-
-	if current.Order == listingSortDesc {
-		return label + " ↓"
-	}
-
-	return label + " ↑"
-}
-
+// listingSortColumn links a column to sorting by field, reversing the order
+// when the listing is already sorted by it.
 func listingSortColumn(label string, field ListingSortField, current ListingSortOptions) listingColumn {
-	return listingColumn{
-		Href:  listingSortLink(field, current),
-		Label: listingSortLabel(label, field, current),
+	order := listingSortAsc
+	switch {
+	case current.Field != field:
+	case current.Order == listingSortAsc:
+		order, label = listingSortDesc, label+" ↑"
+	default:
+		label += " ↓"
 	}
-}
-
-func normalizeCollectionPath(p string) string {
-	clean := path.Clean("/" + strings.TrimSpace(p))
-	if clean != "/" {
-		clean += "/"
-	}
-	return clean
+	return listingColumn{Href: fmt.Sprintf("?C=%s&O=%s", field, order), Label: label}
 }
 
 // fileEntryLink builds a relative link to an entry. url.URL.String escapes the

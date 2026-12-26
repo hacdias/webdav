@@ -404,14 +404,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				if r.Method == "GET" {
-					w.WriteHeader(http.StatusOK)
-					if _, err := w.Write([]byte(html)); err != nil {
-						lZap.Error("failed to write directory listing", zap.Error(err))
-					}
-				} else {
-					// HEAD: write headers only
-					w.WriteHeader(http.StatusOK)
+				if _, err := w.Write([]byte(html)); err != nil {
+					lZap.Error("failed to write directory listing", zap.Error(err))
 				}
 				return
 			}

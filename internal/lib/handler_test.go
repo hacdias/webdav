@@ -2575,6 +2575,17 @@ listing:
 		require.Contains(t, bodyStr, `<table id="list">`)
 	})
 
+	t.Run("HEAD", func(t *testing.T) {
+		t.Parallel()
+
+		resp, err := http.Head(srv.URL + "/")
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Equal(t, "text/html; charset=utf-8", resp.Header.Get("Content-Type"))
+	})
+
 	t.Run("Sort Query", func(t *testing.T) {
 		t.Parallel()
 
