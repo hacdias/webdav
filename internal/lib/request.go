@@ -10,14 +10,18 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
-// cleanPath resolves dot segments so that the permission checks see the same
-// path that the backing file system will ultimately open. The file systems in
-// golang.org/x/net/webdav apply path.Clean before joining the backing
-// directory, so without this the two layers disagree on which file a request
-// names and a rule can be bypassed with e.g. "/public/../secret/file.txt".
+// cleanPath normalizes p to NFC and resolves dot segments so that the
+// permission checks see the same path that the backing file system will
+// ultimately open. The file systems in golang.org/x/net/webdav apply path.Clean
+// before joining the backing directory, so without this the two layers disagree
+// on which file a request names and a rule can be bypassed with e.g.
+// "/public/../secret/file.txt".
 func cleanPath(p string) string {
+	p = norm.NFC.String(p)
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
@@ -118,6 +122,7 @@ func newRequest(r *http.Request, prefix string) (*request, error) {
 // stripPrefix removes prefix from p, failing when p does not start with it as
 // whole segments, so that "/dav" does not serve "/davfoo" as "/foo".
 func stripPrefix(p, prefix string) (string, error) {
+	p = norm.NFC.String(p)
 	if prefix == "" {
 		return p, nil
 	}
@@ -125,4 +130,28 @@ func stripPrefix(p, prefix string) (string, error) {
 		return stripped, nil
 	}
 	return "", errors.New("invalid url prefix")
+}
+
+// normalizeRequest rewrites decomposed Unicode paths on r to NFC. Clients such
+// as macOS Finder send NFD, which does not match composed names on file systems
+// that compare raw bytes. Invalid headers are left for newRequest to refuse.
+func normalizeRequest(r *http.Request) {
+	normalizeURL(r.URL)
+
+	if destination := r.Header.Get("Destination"); destination != "" {
+		if u, err := url.Parse(destination); err == nil && normalizeURL(u) {
+			r.Header.Set("Destination", u.String())
+		}
+	}
+}
+
+func normalizeURL(u *url.URL) bool {
+	p := norm.NFC.String(u.Path)
+	if p == u.Path {
+		return false
+	}
+
+	u.Path = p
+	u.RawPath = ""
+	return true
 }
