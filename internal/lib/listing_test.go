@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -363,4 +364,22 @@ func TestFormatSize(t *testing.T) {
 			t.Fatalf("formatSize(%d)=%q want %q", tc.size, got, tc.expected)
 		}
 	}
+}
+
+func TestRenderDirectoryListingSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "target"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "real.txt"), []byte("hello"), 0o644))
+	require.NoError(t, os.Symlink("target", filepath.Join(dir, "dirlink")))
+	require.NoError(t, os.Symlink("real.txt", filepath.Join(dir, "filelink")))
+	require.NoError(t, os.Symlink("missing", filepath.Join(dir, "dangling")))
+
+	html := renderListing(t, Dir{Dir: webdav.Dir(dir)}, "/", sortByNameAsc, Listing{})
+
+	// A link to a directory is listed and linked as one, and a link to a file
+	// reports the size of the file rather than of the link.
+	require.Contains(t, html, `<a href="dirlink/" title="dirlink">dirlink/</a>`)
+	require.Contains(t, html, `<a href="filelink" title="filelink">filelink</a></td><td class="size">5 B</td>`)
+	// A link that resolves to nothing is still listed.
+	require.Contains(t, html, `<a href="dangling" title="dangling">dangling</a>`)
 }

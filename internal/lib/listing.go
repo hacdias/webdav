@@ -107,6 +107,14 @@ func RenderListing(ctx context.Context, fs webdav.FileSystem, dirPath string, so
 	// Convert to FileEntry and sort according to query options.
 	var files []FileEntry
 	for _, entry := range entries {
+		// Readdir does not follow links, Stat does. A link that cannot be
+		// resolved is listed as the link itself.
+		if entry.Mode()&os.ModeSymlink != 0 {
+			if info, err := fs.Stat(ctx, path.Join(dirPath, entry.Name())); err == nil {
+				entry = info
+			}
+		}
+
 		files = append(files, FileEntry{
 			Name:    entry.Name(),
 			IsDir:   entry.IsDir(),
