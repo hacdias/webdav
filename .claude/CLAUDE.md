@@ -6,6 +6,16 @@ Guidance for Claude when working in this repository (`hacdias/webdav`).
 
 - American English in code, config keys and docs: `behavior`, `color`, `authorize`.
 
+## Tests
+
+Before writing a test, search `internal/lib/*_test.go` for one to extend; don't duplicate setup or assertions.
+
+- Reuse the helpers: `makeTestDirectory`, `makeTestServer` (closes itself), `makeTestHandler`, `doRequest`/`doRequestAs` for raw requests, `doLock` for lock tokens, `writeConfig`/`writeAndParseConfig`/`writeAndParseConfigWithError` for config, `makeListingFS`/`renderListing` for listings.
+- Add a case to an existing table when its setup fits, rather than a new test function: invalid configs go in `TestConfigInvalid`, partial updates in `TestServerPartialUpdate`.
+- Cases needing the same config share one server as parallel subtests, as in `TestServerListingEnabled`.
+- Assert each behavior once, at the lowest level that shows it: don't repeat in a server test what a unit test already checks.
+- `ParseConfig` already calls `Validate`; don't call it again.
+
 ## Handling security advisories
 
 Advisory state lives on GitHub and is driven with the `gh` CLI: `triage → draft → published`, plus `closed`. Reports are routed as per [SECURITY.md](../SECURITY.md); only `6.x` is supported.
