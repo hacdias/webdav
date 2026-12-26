@@ -352,26 +352,19 @@ users:
 	require.Equal(t, "/mine", cfg.Users[1].Rules[0].Path)
 }
 
-func TestConfigUserRulesEnvRejected(t *testing.T) {
-	t.Setenv("WD_USERS_0_RULES", "placeholder")
-
-	writeAndParseConfigWithError(t, `
-directory: /
-rules:
-  - path: /secret
-    permissions: none
-users:
-  - username: foo
-    password: '{bcrypt}$2a$04$N8tMl4zK7736ZOovwLwN6O/Qgxz9B1b.Oo9GKE9sl/Hg8b3CowuGe'`, ".yml", "rules cannot be set via environment variables")
-}
-
 func TestConfigUserEnvUnapplied(t *testing.T) {
 	config := "directory: /\nusers:\n  - username: alice\n    password: '{bcrypt}$2a$04$jiT7Z2btlIG5sbs4aLoF4u5Z.I/K/TNAY0iSaDQTQd1jLz9TxYe2S'\n"
 
-	for _, name := range []string{"WD_USERS_0_PASSWORD", "WD_USERS_0_USERNAME", "WD_USERS_1_DIRECTORY", "WD_USERS_X_PERMISSIONS"} {
+	for name, reason := range map[string]string{
+		"WD_USERS_0_PASSWORD":    "password cannot be set via environment variables",
+		"WD_USERS_0_USERNAME":    "username cannot be set via environment variables",
+		"WD_USERS_0_RULES":       "rules cannot be set via environment variables",
+		"WD_USERS_1_DIRECTORY":   "the config file defines no such user",
+		"WD_USERS_X_PERMISSIONS": "the config file defines no such user",
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(name, "new")
-			writeAndParseConfigWithError(t, config, ".yml", name)
+			writeAndParseConfigWithError(t, config, ".yml", name+": "+reason)
 		})
 	}
 }
