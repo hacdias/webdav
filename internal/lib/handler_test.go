@@ -2505,7 +2505,8 @@ func TestServerMoveSubmittingSourceToken(t *testing.T) {
 }
 
 // TestServerDestinationIsSource covers a destination naming the source itself,
-// which upstream removed before moving or copying onto it.
+// or a folder holding it, which upstream removed before moving or copying onto
+// it, and one inside it.
 func TestServerDestinationIsSource(t *testing.T) {
 	t.Parallel()
 
@@ -2533,6 +2534,19 @@ func TestServerDestinationIsSource(t *testing.T) {
 			code, _ := doRequest(t, "COPY", base+"/docs/", "", "", map[string]string{"Destination": base + "/docs"}, "")
 			require.Equal(t, http.StatusForbidden, code)
 			require.FileExists(t, filepath.Join(dir, "docs", "a.txt"))
+
+			// So does the folder holding the source, or one inside it.
+			for src, dst := range map[string]string{"/docs/a.txt": "/docs", "/docs": "/docs/sub"} {
+				for _, method := range []string{"MOVE", "COPY"} {
+					code, _ = doRequest(t, method, base+src, "", "", map[string]string{
+						"Destination": base + dst,
+						"Overwrite":   "T",
+					}, "")
+					require.Equal(t, http.StatusForbidden, code, method+" "+src)
+				}
+			}
+			require.FileExists(t, filepath.Join(dir, "docs", "a.txt"))
+			require.NoDirExists(t, filepath.Join(dir, "docs", "sub"))
 
 			if _, err := os.Stat(filepath.Join(dir, "README.md")); err != nil {
 				t.Skip("backing file system distinguishes path case")
@@ -2562,6 +2576,28 @@ func TestServerDestinationIsSource(t *testing.T) {
 			require.Equal(t, "a", string(data))
 		})
 	}
+}
+
+// TestServerDestinationInNestedMount covers a mount inside another, whose request
+// paths do not show that one holds the other.
+func TestServerDestinationInNestedMount(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{"x/y/a.txt": []byte("a")})
+	srv := makeTestServer(t, fmt.Sprintf("directories:\n  - data: %s\n  - proj: %s\npermissions: CRUD", dir, filepath.Join(dir, "x", "y")))
+	defer srv.Close()
+
+	for src, dst := range map[string]string{"/proj/a.txt": "/data/x", "/data/x": "/proj/b"} {
+		for _, method := range []string{"MOVE", "COPY"} {
+			code, _ := doRequest(t, method, srv.URL+src, "", "", map[string]string{
+				"Destination": srv.URL + dst,
+				"Overwrite":   "T",
+			}, "")
+			require.Equal(t, http.StatusForbidden, code, method+" "+src)
+		}
+	}
+	require.FileExists(t, filepath.Join(dir, "x", "y", "a.txt"))
+	require.NoDirExists(t, filepath.Join(dir, "x", "y", "b"))
 }
 
 // TestServerRulesCaseInsensitiveFilesystem covers a rule being evaded by asking

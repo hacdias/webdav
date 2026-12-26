@@ -544,14 +544,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		handler.FileSystem = propfindFS{FileSystem: handler.FileSystem, infos: map[string]os.FileInfo{}}
 	}
 
-	// Upstream removes an existing destination first, which on a case-insensitive
-	// disk can be the source under another spelling.
-	if (r.Method == "MOVE" || r.Method == "COPY") && req.destination != "" && user.sameEntry(req.path, req.destination) {
-		if r.Method == "COPY" {
+	// Upstream removes an existing destination first, and copies a folder into
+	// itself without end, so the destination must not be the source, hold it or
+	// sit inside it. Names differing only in case can be one entry on a
+	// case-insensitive disk.
+	if (r.Method == "MOVE" || r.Method == "COPY") && req.destination != "" {
+		if r.Method == "MOVE" && user.sameEntry(req.path, req.destination) {
+			handler.FileSystem = renameFS{FileSystem: handler.FileSystem, dst: req.destination}
+		} else if user.overlaps(req.path, req.destination) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		handler.FileSystem = renameFS{FileSystem: handler.FileSystem, dst: req.destination}
 	}
 	handler.ServeHTTP(w, r)
 }
@@ -645,6 +648,17 @@ func (p UserPermissions) sameEntry(a, b string) bool {
 	infoA, errA := os.Lstat(pa)
 	infoB, errB := os.Lstat(pb)
 	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
+}
+
+// overlaps reports whether the request paths a and b are one entry on disk, or
+// one holds the other. Disk paths are compared, as a mount may sit inside another.
+func (p UserPermissions) overlaps(a, b string) bool {
+	pa, okA := p.backingPath(a)
+	pb, okB := p.backingPath(b)
+	if p.caseInsensitive {
+		pa, pb = foldPath(pa), foldPath(pb)
+	}
+	return okA && okB && (inside(pa, pb) || inside(pb, pa))
 }
 
 // backingPath returns where the request path name is stored on disk.
