@@ -2460,6 +2460,49 @@ func TestServerFolderOperationsRespectDescendantLocks(t *testing.T) {
 	require.FileExists(t, filepath.Join(dir, "src-moved", "a.txt"))
 }
 
+// TestServerIfTokensAcrossLists covers clients that send each token in its own
+// tagged list, which RFC 4918, section 10.4.1, counts as submitting them all.
+func TestServerIfTokensAcrossLists(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{
+		"d/a.txt": []byte("a"),
+		"d/b.txt": []byte("b"),
+		"src.txt": []byte("src"),
+		"dst.txt": []byte("dst"),
+	})
+
+	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
+	defer srv.Close()
+
+	// Returns a tagged list submitting the token of a new lock on path.
+	lock := func(path string) string {
+		t.Helper()
+		code, body := doRequest(t, "LOCK", srv.URL+path, "", "", map[string]string{
+			"Depth":        "0",
+			"Content-Type": "application/xml",
+		}, exclusiveWriteLock)
+		require.Equal(t, http.StatusOK, code)
+		_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
+		token, _, _ = strings.Cut(token, "</D:href>")
+		require.NotEmpty(t, token)
+		return fmt.Sprintf("<%s%s> (<%s>) ", srv.URL, path, token)
+	}
+
+	code, _ := doRequest(t, "MOVE", srv.URL+"/src.txt", "", "", map[string]string{
+		"Destination": srv.URL + "/dst.txt",
+		"Overwrite":   "T",
+		"If":          lock("/src.txt") + lock("/dst.txt"),
+	}, "")
+	require.Equal(t, http.StatusNoContent, code)
+
+	code, _ = doRequest(t, "DELETE", srv.URL+"/d", "", "", map[string]string{
+		"If": lock("/d/a.txt") + lock("/d/b.txt"),
+	}, "")
+	require.Equal(t, http.StatusNoContent, code)
+	require.NoDirExists(t, filepath.Join(dir, "d"))
+}
+
 func TestServerIfHeaderTagMustCoverTarget(t *testing.T) {
 	t.Parallel()
 

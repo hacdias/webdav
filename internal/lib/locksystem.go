@@ -164,10 +164,11 @@ type lockSystem struct {
 	resolve func(name string) (string, error)
 
 	// The paths a write changes, whether it removes them with everything inside,
-	// and whether its If header is tagged, set by forRequest.
+	// whether its If header is tagged and the tokens it submits, set by forRequest.
 	src, dst               string
 	removesSrc, removesDst bool
 	tagged                 bool
+	submitted              []webdav.Condition
 }
 
 // newLockSystem returns a lockSystem for a single-directory user, resolving
@@ -230,6 +231,11 @@ func (l *lockSystem) forRequest(r *http.Request, req *request) *lockSystem {
 	}
 	// Upstream reads an If header as tagged lists when it starts with one.
 	scoped.tagged = strings.HasPrefix(strings.TrimSpace(r.Header.Get("If")), "<")
+	// A token anywhere in the If header is submitted, RFC 4918, section 10.4.1.
+	lists, _ := parsePartialIfHeader(r.Header.Get("If"))
+	for _, list := range lists {
+		scoped.submitted = append(scoped.submitted, list.conditions...)
+	}
 	return &scoped
 }
 
@@ -263,6 +269,9 @@ func (l *lockSystem) Confirm(now time.Time, name0, name1 string, conditions ...w
 		return nil, err
 	}
 	release()
+
+	// The written paths may take a token from any list.
+	conditions = l.unwrap(l.submitted)
 
 	// Removing a folder also needs the token of each lock inside it.
 	if l.removesSrc && l.store.lockedInside(now, src, conditions) || l.removesDst && l.store.lockedInside(now, dst, conditions) {

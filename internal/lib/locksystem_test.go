@@ -213,6 +213,7 @@ func TestLockSystemConfirmsWrittenNames(t *testing.T) {
 	token, err := ls.Create(now, webdav.LockDetails{Root: "/d", Duration: time.Minute})
 	require.NoError(t, err)
 	cond := webdav.Condition{Token: token}
+	ls.submitted = []webdav.Condition{cond}
 
 	// One lock covering both ends is held once.
 	release, err := move("/d/a", "/d/b").Confirm(now, "/d", "/d/b", cond)
