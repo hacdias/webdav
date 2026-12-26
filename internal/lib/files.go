@@ -15,28 +15,18 @@ type Dir struct {
 }
 
 func (d Dir) Stat(ctx context.Context, name string) (os.FileInfo, error) {
-	// Skip wrapping if NoSniff is off
-	if !d.noSniff {
-		return d.Dir.Stat(ctx, name)
-	}
-
 	info, err := d.Dir.Stat(ctx, name)
-	if err != nil {
-		return nil, err
+	if err != nil || !d.noSniff {
+		return info, err
 	}
 
 	return noSniffFileInfo{info}, nil
 }
 
 func (d Dir) OpenFile(ctx context.Context, name string, flag int, perm os.FileMode) (webdav.File, error) {
-	// Skip wrapping if NoSniff is off
-	if !d.noSniff {
-		return d.Dir.OpenFile(ctx, name, flag, perm)
-	}
-
 	file, err := d.Dir.OpenFile(ctx, name, flag, perm)
-	if err != nil {
-		return nil, err
+	if err != nil || !d.noSniff {
+		return file, err
 	}
 
 	return noSniffFile{File: file}, nil
