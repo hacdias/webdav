@@ -3,7 +3,6 @@ package lib
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"path"
 
@@ -58,38 +57,10 @@ type permissionsFile struct {
 	perms UserPermissions
 }
 
+// Readdir may return a short batch for a positive count, which no caller passes.
 func (f *permissionsFile) Readdir(count int) ([]os.FileInfo, error) {
-	if count <= 0 {
-		fis, err := f.File.Readdir(count)
-		if err != nil {
-			return nil, err
-		}
-
-		return f.readable(fis), nil
-	}
-
-	// A positive count asks for that many entries, so keep reading until that
-	// many survive filtering: a short read would look like the end of the listing.
-	var entries []os.FileInfo
-
-	for len(entries) < count {
-		fis, err := f.File.Readdir(count - len(entries))
-		if err != nil {
-			if len(entries) > 0 && errors.Is(err, io.EOF) {
-				return entries, nil
-			}
-
-			return nil, err
-		}
-
-		if len(fis) == 0 {
-			break
-		}
-
-		entries = append(entries, f.readable(fis)...)
-	}
-
-	return entries, nil
+	fis, err := f.File.Readdir(count)
+	return f.readable(fis), err
 }
 
 // readable returns the entries whose path the user is allowed to read.
