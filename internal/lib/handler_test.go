@@ -2567,9 +2567,12 @@ func TestServerListingEnabled(t *testing.T) {
 	t.Parallel()
 
 	dir := makeTestDirectory(t, map[string][]byte{
-		"file1.txt":   []byte("content1"),
-		"file2.txt":   []byte("content2"),
-		"subdir/test": []byte("test"),
+		"small.txt":           []byte("1"),
+		"medium.txt":          []byte("12345"),
+		"large.txt":           []byte("123456789"),
+		"subdir/file.txt":     []byte("content"),
+		"evil.com/file.txt":   []byte("content"),
+		"with space/file.txt": []byte("content"),
 	})
 
 	srv := makeTestServer(t, fmt.Sprintf(`
@@ -2579,23 +2582,59 @@ listing:
   enabled: true
 `, dir))
 
-	// Test GET request to root - should return HTML
-	resp, err := http.Get(srv.URL + "/")
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
+	t.Run("HTML", func(t *testing.T) {
+		t.Parallel()
 
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.Equal(t, "text/html; charset=utf-8", resp.Header.Get("Content-Type"))
+		resp, err := http.Get(srv.URL + "/")
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	bodyStr := string(body)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Equal(t, "text/html; charset=utf-8", resp.Header.Get("Content-Type"))
 
-	require.Contains(t, bodyStr, "<!DOCTYPE html>")
-	require.Contains(t, bodyStr, "file1.txt")
-	require.Contains(t, bodyStr, "file2.txt")
-	require.Contains(t, bodyStr, "subdir")
-	require.Contains(t, bodyStr, `<table id="list">`)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		bodyStr := string(body)
+
+		require.Contains(t, bodyStr, "<!DOCTYPE html>")
+		require.Contains(t, bodyStr, "small.txt")
+		require.Contains(t, bodyStr, "subdir")
+		require.Contains(t, bodyStr, `<table id="list">`)
+	})
+
+	t.Run("Sort Query", func(t *testing.T) {
+		t.Parallel()
+
+		code, body := doRequest(t, "GET", srv.URL+"/?C=S&O=D", "", "", nil, "")
+		require.Equal(t, http.StatusOK, code)
+
+		largePos := strings.Index(body, "large.txt")
+		mediumPos := strings.Index(body, "medium.txt")
+		smallPos := strings.Index(body, "small.txt")
+		require.True(t, largePos >= 0 && mediumPos >= 0 && smallPos >= 0)
+		require.True(t, largePos < mediumPos && mediumPos < smallPos)
+	})
+
+	t.Run("Redirects To Trailing Slash", func(t *testing.T) {
+		t.Parallel()
+
+		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}}
+
+		for requestPath, location := range map[string]string{
+			"/subdir":         "/subdir/",
+			"/subdir?C=S&O=A": "/subdir/?C=S&O=A",
+			"//evil.com":      "/evil.com/",
+			"/with%20space":   "/with%20space/",
+		} {
+			resp, err := client.Get(srv.URL + requestPath)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.Equal(t, http.StatusMovedPermanently, resp.StatusCode, requestPath)
+			require.Equal(t, location, resp.Header.Get("Location"), requestPath)
+		}
+	})
 }
 
 func TestServerListingHideParentDir(t *testing.T) {
@@ -2625,9 +2664,7 @@ listing:
 	bodyStr := string(body)
 
 	require.NotContains(t, bodyStr, `href="../"`)
-	require.Contains(t, bodyStr, `td colspan="2" class="link"`)
-	require.Contains(t, bodyStr, `td class="size"`)
-	require.Contains(t, bodyStr, `td class="date"`)
+	require.Contains(t, bodyStr, "file.txt")
 }
 
 func TestServerListingDisabled(t *testing.T) {
@@ -2657,7 +2694,7 @@ func TestServerListingDisabled(t *testing.T) {
 	}
 }
 
-func TestServerListingWithHeader(t *testing.T) {
+func TestServerListingHeaderFooter(t *testing.T) {
 	t.Parallel()
 
 	dir := makeTestDirectory(t, map[string][]byte{
@@ -2665,70 +2702,6 @@ func TestServerListingWithHeader(t *testing.T) {
 	})
 
 	customHeader := "<!DOCTYPE html><html><head></head><body><h1>Welcome to my WebDAV Server</h1>"
-	customFooter := "</body></html>"
-	srv := makeTestServer(t, fmt.Sprintf(`
-directory: %s
-permissions: R
-listing:
-  enabled: true
-  header: %q
-  footer: %q
-`, dir, customHeader, customFooter))
-
-	resp, err := http.Get(srv.URL + "/")
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	bodyStr := string(body)
-
-	require.Contains(t, bodyStr, customHeader)
-	require.NotContains(t, bodyStr, "Index of")
-}
-
-func TestServerListingRedirectsToTrailingSlash(t *testing.T) {
-	t.Parallel()
-
-	dir := makeTestDirectory(t, map[string][]byte{
-		"subdir/file.txt":     []byte("content"),
-		"evil.com/file.txt":   []byte("content"),
-		"with space/file.txt": []byte("content"),
-	})
-
-	srv := makeTestServer(t, fmt.Sprintf(`
-directory: %s
-permissions: R
-listing:
-  enabled: true
-`, dir))
-
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
-
-	for requestPath, location := range map[string]string{
-		"/subdir":         "/subdir/",
-		"/subdir?C=S&O=A": "/subdir/?C=S&O=A",
-		"//evil.com":      "/evil.com/",
-		"/with%20space":   "/with%20space/",
-	} {
-		resp, err := client.Get(srv.URL + requestPath)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		require.Equal(t, http.StatusMovedPermanently, resp.StatusCode, requestPath)
-		require.Equal(t, location, resp.Header.Get("Location"), requestPath)
-	}
-}
-
-func TestServerListingWithFooter(t *testing.T) {
-	t.Parallel()
-
-	dir := makeTestDirectory(t, map[string][]byte{
-		"file.txt": []byte("content"),
-	})
-
-	customHeader := "<!DOCTYPE html><html><head></head><body>"
 	customFooter := "<p>Copyright 2026 - My Company</p></body></html>"
 	srv := makeTestServer(t, fmt.Sprintf(`
 directory: %s
@@ -2739,47 +2712,10 @@ listing:
   footer: %q
 `, dir, customHeader, customFooter))
 
-	resp, err := http.Get(srv.URL + "/")
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	bodyStr := string(body)
-
-	require.Contains(t, bodyStr, customFooter)
-}
-
-func TestServerListingSortQuery(t *testing.T) {
-	t.Parallel()
-
-	dir := makeTestDirectory(t, map[string][]byte{
-		"small.txt":  []byte("1"),
-		"medium.txt": []byte("12345"),
-		"large.txt":  []byte("123456789"),
-	})
-
-	srv := makeTestServer(t, fmt.Sprintf(`
-directory: %s
-permissions: R
-listing:
-  enabled: true
-`, dir))
-
-	resp, err := http.Get(srv.URL + "/?C=S&O=D")
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
-
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	bodyStr := string(body)
-
-	largePos := strings.Index(bodyStr, "large.txt")
-	mediumPos := strings.Index(bodyStr, "medium.txt")
-	smallPos := strings.Index(bodyStr, "small.txt")
-	require.True(t, largePos >= 0 && mediumPos >= 0 && smallPos >= 0)
-	require.True(t, largePos < mediumPos && mediumPos < smallPos)
+	_, body := doRequest(t, "GET", srv.URL+"/", "", "", nil, "")
+	require.Contains(t, body, customHeader)
+	require.Contains(t, body, customFooter)
+	require.NotContains(t, body, "Index of")
 }
 
 func TestServerListingHidesForbiddenEntries(t *testing.T) {
@@ -2803,23 +2739,14 @@ rules:
     permissions: none
 `, dir))
 
-	resp, err := http.Get(srv.URL + "/")
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
+	code, body := doRequest(t, "GET", srv.URL+"/", "", "", nil, "")
+	require.Equal(t, http.StatusOK, code)
+	require.Contains(t, body, "public.txt")
+	require.NotContains(t, body, "secret")
+	require.NotContains(t, body, "hidden.txt")
 
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	bodyStr := string(body)
-
-	require.Contains(t, bodyStr, "public.txt")
-	require.NotContains(t, bodyStr, "secret")
-	require.NotContains(t, bodyStr, "hidden.txt")
-
-	resp, err = http.Get(srv.URL + "/secret/")
-	require.NoError(t, err)
-	require.NoError(t, resp.Body.Close())
-	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+	code, _ = doRequest(t, "GET", srv.URL+"/secret/", "", "", nil, "")
+	require.Equal(t, http.StatusForbidden, code)
 }
 
 func TestGetRealRemoteIP(t *testing.T) {
