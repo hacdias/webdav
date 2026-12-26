@@ -28,6 +28,18 @@ func (d Dir) Stat(ctx context.Context, name string) (os.FileInfo, error) {
 	return noSniffFileInfo{info}, nil
 }
 
+// Rename falls back to copy and delete when the paths sit on different
+// devices, e.g. when the destination goes through a symlink or a bind mount.
+func (d Dir) Rename(ctx context.Context, oldName, newName string) error {
+	err := d.Dir.Rename(ctx, oldName, newName)
+	if !isCrossDeviceError(err) {
+		return err
+	}
+
+	root := DirectoryMount{Path: string(d.Dir)}
+	return renameAcrossMount(root.filePath(cleanName(oldName)), root.filePath(cleanName(newName)))
+}
+
 func (d Dir) OpenFile(ctx context.Context, name string, flag int, perm os.FileMode) (webdav.File, error) {
 	// Skip wrapping if NoSniff is off
 	if !d.noSniff {
