@@ -13,27 +13,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func writeConfig(t *testing.T, content, extension string) string {
+	file := filepath.Join(t.TempDir(), "config"+extension)
+	require.NoError(t, os.WriteFile(file, []byte(content), 0666))
+	return file
+}
+
 func writeAndParseConfig(t *testing.T, content, extension string) *Config {
-	tmpDir := t.TempDir()
-	tmpFile := filepath.Join(tmpDir, "config"+extension)
-
-	err := os.WriteFile(tmpFile, []byte(content), 0666)
+	cfg, err := ParseConfig(writeConfig(t, content, extension), nil)
 	require.NoError(t, err)
-
-	cfg, err := ParseConfig(tmpFile, nil)
-	require.NoError(t, err)
-
 	return cfg
 }
 
 func writeAndParseConfigWithError(t *testing.T, content, extension, error string) {
-	tmpDir := t.TempDir()
-	tmpFile := filepath.Join(tmpDir, "config"+extension)
-
-	err := os.WriteFile(tmpFile, []byte(content), 0666)
-	require.NoError(t, err)
-
-	_, err = ParseConfig(tmpFile, nil)
+	_, err := ParseConfig(writeConfig(t, content, extension), nil)
 	require.ErrorContains(t, err, error)
 }
 
@@ -41,7 +34,6 @@ func TestConfigDefaults(t *testing.T) {
 	t.Parallel()
 
 	cfg := writeAndParseConfig(t, "", ".yml")
-	require.NoError(t, cfg.Validate())
 
 	require.EqualValues(t, DefaultTLS, cfg.TLS)
 	require.EqualValues(t, DefaultAddress, cfg.Address)
@@ -65,34 +57,12 @@ func TestConfigDefaults(t *testing.T) {
 	require.False(t, cfg.CORS.AllowPrivateNetwork)
 }
 
-func TestConfigListingHeaderFooterMustBeSetTogether(t *testing.T) {
-	t.Parallel()
-
-	writeAndParseConfigWithError(t, `
-listing:
-  header: "<html><body>"
-`, ".yml", "header and footer must both be set")
-
-	writeAndParseConfigWithError(t, `
-listing:
-  footer: "</body></html>"
-`, ".yml", "header and footer must both be set")
-
-	cfg := writeAndParseConfig(t, `
-listing:
-  header: "<html><body>"
-  footer: "</body></html>"
-`, ".yml")
-	require.NoError(t, cfg.Validate())
-}
-
 func TestConfigListingEnvOverrides(t *testing.T) {
 	t.Setenv("WD_LISTING_HIDE_PARENT_DIR", "true")
 	t.Setenv("WD_LISTING_HEADER", "<html><body>")
 	t.Setenv("WD_LISTING_FOOTER", "</body></html>")
 
 	cfg := writeAndParseConfig(t, "", ".yml")
-	require.NoError(t, cfg.Validate())
 
 	require.True(t, cfg.Listing.HideParentDir)
 	require.Equal(t, "<html><body>", cfg.Listing.Header)
@@ -153,7 +123,6 @@ users:
     rules_behavior: overwrite`
 
 		cfg := writeAndParseConfig(t, fmt.Sprintf(content, basic), ".yml")
-		require.NoError(t, cfg.Validate())
 
 		check(t, cfg)
 	})
@@ -185,12 +154,11 @@ users:
 }`
 
 		cfg := writeAndParseConfig(t, fmt.Sprintf(content, basic), ".json")
-		require.NoError(t, cfg.Validate())
 
 		check(t, cfg)
 	})
 
-	t.Run("`TOML", func(t *testing.T) {
+	t.Run("TOML", func(t *testing.T) {
 		content := `
 directory = "/"
 permissions = "CR"
@@ -213,7 +181,6 @@ rules_behavior = "overwrite"
 `
 
 		cfg := writeAndParseConfig(t, fmt.Sprintf(content, basic), ".toml")
-		require.NoError(t, cfg.Validate())
 
 		check(t, cfg)
 	})
@@ -222,61 +189,43 @@ rules_behavior = "overwrite"
 func TestConfigDirectories(t *testing.T) {
 	t.Parallel()
 
+	dirC, dirD, dirE := t.TempDir(), t.TempDir(), t.TempDir()
+	check := func(t *testing.T, cfg *Config) {
+		require.True(t, cfg.useDirectories)
+		require.Equal(t, filepath.Base(dirC), cfg.Directories[0].Name)
+		require.Equal(t, dirC, cfg.Directories[0].Path)
+		require.Equal(t, "d2", cfg.Directories[1].Name)
+		require.Equal(t, dirD, cfg.Directories[1].Path)
+		require.Equal(t, "archive", cfg.Directories[2].Name)
+		require.Equal(t, dirE, cfg.Directories[2].Path)
+	}
+
 	t.Run("Mixed Entries", func(t *testing.T) {
 		t.Parallel()
 
-		dirC := t.TempDir()
-		dirD := t.TempDir()
-		dirE := t.TempDir()
-
-		cfg := writeAndParseConfig(t, `
+		check(t, writeAndParseConfig(t, `
 directories:
   - `+dirC+`
   - d2: `+dirD+`
   - name: archive
     path: `+dirE+`
-`, ".yml")
-		require.NoError(t, cfg.Validate())
-
-		require.True(t, cfg.useDirectories)
-		require.Equal(t, filepath.Base(dirC), cfg.Directories[0].Name)
-		require.Equal(t, dirC, cfg.Directories[0].Path)
-		require.Equal(t, "d2", cfg.Directories[1].Name)
-		require.Equal(t, dirD, cfg.Directories[1].Path)
-		require.Equal(t, "archive", cfg.Directories[2].Name)
-		require.Equal(t, dirE, cfg.Directories[2].Path)
+`, ".yml"))
 	})
 
 	t.Run("JSON", func(t *testing.T) {
 		t.Parallel()
 
-		dirC := t.TempDir()
-		dirD := t.TempDir()
-		dirE := t.TempDir()
-
-		cfg := writeAndParseConfig(t, `{
+		check(t, writeAndParseConfig(t, `{
 	"directories": [
 		`+strconv.Quote(dirC)+`,
 		{ "d2": `+strconv.Quote(dirD)+` },
 		{ "name": "archive", "path": `+strconv.Quote(dirE)+` }
 	]
-}`, ".json")
-		require.NoError(t, cfg.Validate())
-
-		require.True(t, cfg.useDirectories)
-		require.Equal(t, filepath.Base(dirC), cfg.Directories[0].Name)
-		require.Equal(t, dirC, cfg.Directories[0].Path)
-		require.Equal(t, "d2", cfg.Directories[1].Name)
-		require.Equal(t, dirD, cfg.Directories[1].Path)
-		require.Equal(t, "archive", cfg.Directories[2].Name)
-		require.Equal(t, dirE, cfg.Directories[2].Path)
+}`, ".json"))
 	})
 
 	t.Run("TOML", func(t *testing.T) {
 		t.Parallel()
-
-		dirD := t.TempDir()
-		dirE := t.TempDir()
 
 		cfg := writeAndParseConfig(t, `
 [[directories]]
@@ -286,50 +235,12 @@ d2 = `+strconv.Quote(dirD)+`
 name = "archive"
 path = `+strconv.Quote(dirE)+`
 `, ".toml")
-		require.NoError(t, cfg.Validate())
 
 		require.True(t, cfg.useDirectories)
 		require.Equal(t, "d2", cfg.Directories[0].Name)
 		require.Equal(t, dirD, cfg.Directories[0].Path)
 		require.Equal(t, "archive", cfg.Directories[1].Name)
 		require.Equal(t, dirE, cfg.Directories[1].Path)
-	})
-
-	t.Run("Mutually Exclusive Global Directory Fields", func(t *testing.T) {
-		t.Parallel()
-
-		writeAndParseConfigWithError(t, `
-directory: /tmp
-directories:
-  - /tmp
-`, ".yml", "directory and directories cannot both be defined")
-	})
-
-	t.Run("Mutually Exclusive User Directory Fields", func(t *testing.T) {
-		t.Parallel()
-
-		writeAndParseConfigWithError(t, `
-users:
-  - username: basic
-    password: '{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C'
-    directory: /tmp
-    directories:
-      - /tmp
-`, ".yml", "cannot define both directory and directories")
-	})
-
-	t.Run("Duplicate Mount Names", func(t *testing.T) {
-		t.Parallel()
-
-		parent := t.TempDir()
-		dir := filepath.Join(parent, "dup")
-		require.NoError(t, os.Mkdir(dir, 0775))
-
-		writeAndParseConfigWithError(t, `
-directories:
-  - `+dir+`
-  - dup: /tmp
-`, ".yml", "duplicate mount name")
 	})
 
 	t.Run("Cascade Mode", func(t *testing.T) {
@@ -353,7 +264,6 @@ users:
     directories:
       - owned: `+userMulti+`
 `, ".yml")
-		require.NoError(t, cfg.Validate())
 
 		require.True(t, cfg.useDirectories)
 		require.True(t, cfg.Users[0].useDirectories)
@@ -383,7 +293,6 @@ users:
   - username: multi
     password: '{bcrypt}$2a$04$D7vBC4YYwcajq85tJeYk7eVeVGZ3CBFUOl9JndBTj7B8DAYuDG/Oy'
 `, ".yml")
-	require.NoError(t, cfg.Validate())
 
 	require.True(t, cfg.useDirectories)
 	require.Equal(t, DirectoryMounts{{Name: filepath.Base(global), Path: global}}, cfg.Directories)
@@ -415,7 +324,6 @@ users:
     permissions: CRUD
     rules:
       - path: /mine`, ".yml")
-	require.NoError(t, cfg.Validate())
 
 	require.Equal(t, Permissions{Read: true}, cfg.Users[0].Permissions)
 	require.Equal(t, RulesAppend, cfg.Users[0].RulesBehavior)
@@ -428,26 +336,19 @@ users:
 	require.Equal(t, "/mine", cfg.Users[1].Rules[0].Path)
 }
 
-func TestConfigUserRulesEnvRejected(t *testing.T) {
-	t.Setenv("WD_USERS_0_RULES", "placeholder")
-
-	writeAndParseConfigWithError(t, `
-directory: /
-rules:
-  - path: /secret
-    permissions: none
-users:
-  - username: foo
-    password: '{bcrypt}$2a$04$N8tMl4zK7736ZOovwLwN6O/Qgxz9B1b.Oo9GKE9sl/Hg8b3CowuGe'`, ".yml", "rules cannot be set via environment variables")
-}
-
 func TestConfigUserEnvUnapplied(t *testing.T) {
 	config := "directory: /\nusers:\n  - username: alice\n    password: '{bcrypt}$2a$04$jiT7Z2btlIG5sbs4aLoF4u5Z.I/K/TNAY0iSaDQTQd1jLz9TxYe2S'\n"
 
-	for _, name := range []string{"WD_USERS_0_PASSWORD", "WD_USERS_0_USERNAME", "WD_USERS_1_DIRECTORY", "WD_USERS_X_PERMISSIONS"} {
+	for name, reason := range map[string]string{
+		"WD_USERS_0_PASSWORD":    "password cannot be set via environment variables",
+		"WD_USERS_0_USERNAME":    "username cannot be set via environment variables",
+		"WD_USERS_0_RULES":       "rules cannot be set via environment variables",
+		"WD_USERS_1_DIRECTORY":   "the config file defines no such user",
+		"WD_USERS_X_PERMISSIONS": "the config file defines no such user",
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(name, "new")
-			writeAndParseConfigWithError(t, config, ".yml", name)
+			writeAndParseConfigWithError(t, config, ".yml", name+": "+reason)
 		})
 	}
 }
@@ -464,7 +365,6 @@ rules:
 users:
   - username: foo
     password: '{bcrypt}$2a$04$N8tMl4zK7736ZOovwLwN6O/Qgxz9B1b.Oo9GKE9sl/Hg8b3CowuGe'`, ".yml")
-	require.NoError(t, cfg.Validate())
 
 	require.Equal(t, Permissions{}, cfg.Users[0].Permissions)
 	require.Len(t, cfg.Users[0].Rules, 1)
@@ -486,7 +386,6 @@ rules:
 users:
   - username: foo
     password: '{bcrypt}$2a$04$N8tMl4zK7736ZOovwLwN6O/Qgxz9B1b.Oo9GKE9sl/Hg8b3CowuGe'`, ".yml")
-	require.NoError(t, cfg.Validate())
 
 	require.Equal(t, cfg.Permissions, cfg.Users[0].Permissions)
 	require.Equal(t, RulesAppend, cfg.Users[0].RulesBehavior)
@@ -516,7 +415,6 @@ users:
   - username: empty
     password: '{bcrypt}$2a$04$XxGF0mfS7Ry4NDjNp3b.DucGs.EEYkae2DZUiZJ6Lvnha0lUC.tue'
     rules:`, ".yml")
-	require.NoError(t, cfg.Validate())
 
 	require.Equal(t, Permissions{}, cfg.Users[0].Permissions)
 	require.Len(t, cfg.Users[0].Rules, 1)
@@ -547,7 +445,6 @@ cors:
   exposed_headers:
     - Content-Length
     - Content-Range`, ".yml")
-	require.NoError(t, cfg.Validate())
 
 	require.True(t, cfg.CORS.Enabled)
 	require.True(t, cfg.CORS.Credentials)
@@ -559,25 +456,6 @@ cors:
 }
 
 func TestConfigRules(t *testing.T) {
-	t.Run("Only Regex or Path", func(t *testing.T) {
-		content := `
-directory: /
-rules:
-  - regex: '^.+\.js$'
-    path: /public/access/`
-
-		writeAndParseConfigWithError(t, content, ".yaml", "cannot define both regex and path")
-	})
-
-	t.Run("Regex or Path Required", func(t *testing.T) {
-		content := `
-directory: /
-rules:
-  - permissions: CRUD`
-
-		writeAndParseConfigWithError(t, content, ".yaml", "must either define a path of a regex")
-	})
-
 	t.Run("Parse", func(t *testing.T) {
 		content := `
 directory: /
@@ -586,7 +464,6 @@ rules:
   - path: /public/access/`
 
 		cfg := writeAndParseConfig(t, content, ".yaml")
-		require.NoError(t, cfg.Validate())
 
 		require.Len(t, cfg.Rules, 2)
 
@@ -607,7 +484,6 @@ rules:
   - path: ` + p
 
 			cfg := writeAndParseConfig(t, content, ".yaml")
-			require.NoError(t, cfg.Validate())
 			require.Equal(t, "/secret/", cfg.Rules[0].Path, p)
 		}
 	})
@@ -627,17 +503,6 @@ users:
     - path: /private/access/`
 
 		cfg := writeAndParseConfig(t, content, ".yaml")
-		require.NoError(t, cfg.Validate())
-
-		require.Len(t, cfg.Rules, 2)
-
-		require.Empty(t, cfg.Rules[0].Path)
-		require.NotNil(t, cfg.Rules[0].Regex)
-		require.True(t, cfg.Rules[0].Regex.MatchString("/my/path/to/file.js"))
-		require.False(t, cfg.Rules[0].Regex.MatchString("/my/path/to/file.ts"))
-
-		require.EqualValues(t, "/public/access/", cfg.Rules[1].Path)
-		require.Nil(t, cfg.Rules[1].Regex)
 
 		require.Len(t, cfg.Users, 1)
 		require.Len(t, cfg.Users[0].Rules, 1)
@@ -658,17 +523,6 @@ users:
     - path: /private/access/`
 
 		cfg := writeAndParseConfig(t, content, ".yaml")
-		require.NoError(t, cfg.Validate())
-
-		require.Len(t, cfg.Rules, 2)
-
-		require.Empty(t, cfg.Rules[0].Path)
-		require.NotNil(t, cfg.Rules[0].Regex)
-		require.True(t, cfg.Rules[0].Regex.MatchString("/my/path/to/file.js"))
-		require.False(t, cfg.Rules[0].Regex.MatchString("/my/path/to/file.ts"))
-
-		require.EqualValues(t, "/public/access/", cfg.Rules[1].Path)
-		require.Nil(t, cfg.Rules[1].Regex)
 
 		require.Len(t, cfg.Users, 1)
 		require.Len(t, cfg.Users[0].Rules, 3)
@@ -715,9 +569,7 @@ func TestConfigDirectoryMustExist(t *testing.T) {
 	require.NoError(t, os.WriteFile(file, nil, 0666))
 
 	parse := func(content string) error {
-		config := filepath.Join(t.TempDir(), "config.yml")
-		require.NoError(t, os.WriteFile(config, []byte(content), 0666))
-		_, err := ParseConfig(config, nil)
+		_, err := ParseConfig(writeConfig(t, content, ".yml"), nil)
 		return err
 	}
 
@@ -729,33 +581,56 @@ func TestConfigDirectoryMustExist(t *testing.T) {
 	require.NoError(t, parse("directories:\n  - "+missing))
 }
 
-func TestConfigCORSRequiresOrigins(t *testing.T) {
+func TestConfigInvalid(t *testing.T) {
 	t.Parallel()
 
-	writeAndParseConfigWithError(t, "directory: /\ncors:\n  enabled: true", ".yml", "cors.allowed_origins must be set")
-	writeAndParseConfig(t, "directory: /\ncors:\n  enabled: true\n  allowed_origins: ['*']", ".yml")
-}
-
-func TestConfigTLSRequiresPaths(t *testing.T) {
-	t.Parallel()
-
-	writeAndParseConfigWithError(t, "directory: /\ntls: true", ".yml", "Cert must be defined")
-	writeAndParseConfigWithError(t, "directory: /\ntls: true\ncert: /cert.pem", ".yml", "Key must be defined")
-}
-
-func TestConfigInvalidHSTS(t *testing.T) {
-	t.Parallel()
-
-	for _, value := range []string{"31536000", "yes"} {
-		writeAndParseConfigWithError(t, "directory: /\nhsts: "+value, ".yml", "hsts must be")
+	for _, tc := range []struct{ name, content, err string }{
+		{"listing header alone", "listing:\n  header: '<html><body>'", "header and footer must both be set"},
+		{"listing footer alone", "listing:\n  footer: '</body></html>'", "header and footer must both be set"},
+		{"directory and directories", "directory: /tmp\ndirectories:\n  - /tmp", "directory and directories cannot both be defined"},
+		{"user directory and directories", `
+users:
+  - username: basic
+    password: '{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C'
+    directory: /tmp
+    directories:
+      - /tmp`, "cannot define both directory and directories"},
+		{"duplicate mount names", "directories:\n  - " + filepath.Join(t.TempDir(), "dup") + "\n  - dup: /tmp", "duplicate mount name"},
+		{"rule with regex and path", "directory: /\nrules:\n  - regex: '^.+\\.js$'\n    path: /public/access/", "cannot define both regex and path"},
+		{"rule without regex or path", "directory: /\nrules:\n  - permissions: CRUD", "must either define a path of a regex"},
+		{"cors without origins", "directory: /\ncors:\n  enabled: true", "cors.allowed_origins must be set"},
+		{"tls without cert", "directory: /\ntls: true", "Cert must be defined"},
+		{"tls without key", "directory: /\ntls: true\ncert: /cert.pem", "Key must be defined"},
+		{"hsts without max-age", "directory: /\nhsts: 31536000", "hsts must be"},
+		{"hsts word", "directory: /\nhsts: yes", "hsts must be"},
+		{"unknown key", "user:\n  - username: admin\n    password: '{bcrypt}$2a$04$kzmQjPdPRYQ3i.UuJ1UaReSy8FpNxH3UherO0/1BS34jASDnEuRrq'\n", "invalid keys: user"},
+		{"unknown nested key", "cors:\n  allowedHosts: ['*']\n", "invalid keys: allowedhosts"},
+		{"malformed bcrypt hash", `
+directory: /
+users:
+  - username: basic
+    password: "{bcrypt}$2y$10$abc"`, `invalid user "basic"`},
+		{"plaintext password", `
+directory: /
+users:
+  - username: basic
+    password: basic`, "password must be a {bcrypt} hash"},
+		{"duplicate usernames", `
+users:
+  - username: alice
+    password: '{bcrypt}$2a$04$d/5FRlqlwoc7oEZmBlBQbe0VhNI.BLxnLavze2SF7n6N8Y.cbbrUa'
+  - username: alice
+    password: '{bcrypt}$2a$04$yEeS31ydoNqr2dB6Cid6Uut1wi2xII86Gx6xDlBVe2A/uh5g2hVOu'`, `duplicate username "alice"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			writeAndParseConfigWithError(t, tc.content, ".yml", tc.err)
+		})
 	}
 }
 
 func TestConfigUnknownKeys(t *testing.T) {
 	t.Parallel()
-
-	writeAndParseConfigWithError(t, "user:\n  - username: admin\n    password: '{bcrypt}$2a$04$kzmQjPdPRYQ3i.UuJ1UaReSy8FpNxH3UherO0/1BS34jASDnEuRrq'\n", ".yml", "invalid keys: user")
-	writeAndParseConfigWithError(t, "cors:\n  allowedHosts: ['*']\n", ".yml", "invalid keys: allowedhosts")
 
 	flags := pflag.NewFlagSet("webdav", pflag.ContinueOnError)
 	flags.String("config", "", "")
@@ -763,34 +638,9 @@ func TestConfigUnknownKeys(t *testing.T) {
 	flags.Int("port", DefaultPort, "")
 	require.NoError(t, flags.Parse([]string{"--port", "8080"}))
 
-	tmpFile := filepath.Join(t.TempDir(), "config.yml")
-	require.NoError(t, os.WriteFile(tmpFile, nil, 0666))
-
-	cfg, err := ParseConfig(tmpFile, flags)
+	cfg, err := ParseConfig(writeConfig(t, "", ".yml"), flags)
 	require.NoError(t, err)
 	require.Equal(t, 8080, cfg.Port)
-}
-
-func TestConfigMalformedBcryptHash(t *testing.T) {
-	t.Parallel()
-
-	writeAndParseConfigWithError(t, `
-directory: /
-users:
-  - username: basic
-    password: "{bcrypt}$2y$10$abc"
-`, ".yml", `invalid user "basic"`)
-}
-
-func TestConfigPlaintextPassword(t *testing.T) {
-	t.Parallel()
-
-	writeAndParseConfigWithError(t, `
-directory: /
-users:
-  - username: basic
-    password: basic
-`, ".yml", "password must be a {bcrypt} hash")
 }
 
 func TestConfigParseUserPasswordEnvironment(t *testing.T) {
@@ -805,16 +655,13 @@ users:
 
 	writeAndParseConfigWithError(t, content, ".yml", `invalid user "{env}USER1_USERNAME": username environment variable is empty`)
 
-	err := os.Setenv("USER1_USERNAME", "admin")
-	require.NoError(t, err)
+	t.Setenv("USER1_USERNAME", "admin")
 
 	writeAndParseConfigWithError(t, content, ".yml", "password environment variable is empty")
 
-	err = os.Setenv("USER1_PASSWORD", "{bcrypt}$2a$04$kzmQjPdPRYQ3i.UuJ1UaReSy8FpNxH3UherO0/1BS34jASDnEuRrq")
-	require.NoError(t, err)
+	t.Setenv("USER1_PASSWORD", "{bcrypt}$2a$04$kzmQjPdPRYQ3i.UuJ1UaReSy8FpNxH3UherO0/1BS34jASDnEuRrq")
 
 	cfg := writeAndParseConfig(t, content, ".yaml")
-	require.NoError(t, cfg.Validate())
 
 	require.Equal(t, "admin", cfg.Users[0].Username)
 	require.Equal(t, "basic", cfg.Users[1].Username)
@@ -824,18 +671,6 @@ users:
 }
 
 func TestConfigDuplicateUsernames(t *testing.T) {
-	t.Run("Literal", func(t *testing.T) {
-		t.Parallel()
-
-		writeAndParseConfigWithError(t, `
-users:
-  - username: alice
-    password: '{bcrypt}$2a$04$d/5FRlqlwoc7oEZmBlBQbe0VhNI.BLxnLavze2SF7n6N8Y.cbbrUa'
-  - username: alice
-    password: '{bcrypt}$2a$04$yEeS31ydoNqr2dB6Cid6Uut1wi2xII86Gx6xDlBVe2A/uh5g2hVOu'
-`, ".yml", `duplicate username "alice"`)
-	})
-
 	t.Run("Environment", func(t *testing.T) {
 		t.Setenv("COLLIDE_USERNAME", "alice")
 

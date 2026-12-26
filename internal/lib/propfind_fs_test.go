@@ -59,13 +59,7 @@ func TestPropfindReusesDirectoryMetadata(t *testing.T) {
 		"denied.arw":    []byte("private"),
 	})
 
-	cfg := writeAndParseConfig(t, "directory: "+dir+"\nno_sniff: true\nrules:\n  - path: /denied.arw\n    permissions: none", ".yml")
-	require.NoError(t, cfg.Validate())
-
-	h, err := NewHandler(cfg)
-	require.NoError(t, err)
-
-	handler := h.(*Handler)
+	handler := makeTestHandler(t, "directory: "+dir+"\nno_sniff: true\nrules:\n  - path: /denied.arw\n    permissions: none").(*Handler)
 	counter := &countedFS{FileSystem: handler.user.fs.fs}
 	handler.user.fs.fs = counter
 	handler.user.handler.FileSystem = handler.user.fs
@@ -113,12 +107,7 @@ func TestPropfindMetadataMatchesUpstream(t *testing.T) {
 		"directories:\n  - path: " + dir + "\n    name: a\n  - path: " + filepath.Join(dir, "sub") + "\n    name: b",
 	} {
 		for _, noSniff := range []bool{false, true} {
-			cfg := writeAndParseConfig(t, fmt.Sprintf("%s\nno_sniff: %t\nprefix: /dav", config, noSniff), ".yml")
-			require.NoError(t, cfg.Validate())
-
-			h, err := NewHandler(cfg)
-			require.NoError(t, err)
-			handler := h.(*Handler)
+			handler := makeTestHandler(t, fmt.Sprintf("%s\nno_sniff: %t\nprefix: /dav", config, noSniff)).(*Handler)
 
 			for _, body := range []string{
 				`<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>`,

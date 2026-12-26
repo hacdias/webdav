@@ -115,14 +115,14 @@ func TestFlipCase(t *testing.T) {
 	require.False(t, ok)
 }
 
-// TestCaseInsensitiveFSIgnoresParent covers a directory whose own name the
-// parent resolves in either case, here through a link, while it does not.
 func TestCaseInsensitiveFSMissingDirectory(t *testing.T) {
 	t.Parallel()
 
 	require.True(t, caseInsensitiveFS(filepath.Join(t.TempDir(), "missing")))
 }
 
+// TestCaseInsensitiveFSIgnoresParent covers a directory whose own name the
+// parent resolves in either case, here through a link, while it does not.
 func TestCaseInsensitiveFSIgnoresParent(t *testing.T) {
 	t.Parallel()
 

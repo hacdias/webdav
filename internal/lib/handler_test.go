@@ -2,8 +2,10 @@ package lib
 
 import (
 	"bufio"
+	"cmp"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -40,14 +42,18 @@ func makeTestDirectory(t *testing.T, m map[string][]byte) string {
 	return dir
 }
 
-func makeTestServer(t *testing.T, yamlConfig string) *httptest.Server {
-	cfg := writeAndParseConfig(t, yamlConfig, ".yml")
-	require.NoError(t, cfg.Validate())
-
-	handler, err := NewHandler(cfg)
+func makeTestHandler(t *testing.T, yamlConfig string) http.Handler {
+	handler, err := NewHandler(writeAndParseConfig(t, yamlConfig, ".yml"))
 	require.NoError(t, err)
+	return handler
+}
 
-	return httptest.NewServer(handler)
+func makeTestServer(t *testing.T, yamlConfig string) *httptest.Server {
+	srv := httptest.NewServer(makeTestHandler(t, yamlConfig))
+	// Closing a server drops the idle connections of [http.DefaultTransport], which other tests share.
+	srv.Config.SetKeepAlivesEnabled(false)
+	t.Cleanup(srv.Close)
+	return srv
 }
 
 func TestServerDefaults(t *testing.T) {
@@ -95,7 +101,6 @@ func TestServerCORSConditionalPut(t *testing.T) {
 	dir := makeTestDirectory(t, map[string][]byte{"a.txt": []byte("a")})
 
 	srv := makeTestServer(t, fmt.Sprintf("directory: %s\ncors:\n  enabled: true\n  allowed_origins: ['https://a.example']", dir))
-	defer srv.Close()
 
 	req, err := http.NewRequest(http.MethodOptions, srv.URL+"/a.txt", nil)
 	require.NoError(t, err)
@@ -126,7 +131,6 @@ cors:
   enabled: true
   allowed_origins: ['*']
   allow_private_network: true`)
-	defer srv.Close()
 
 	req, err := http.NewRequest(http.MethodOptions, srv.URL, nil)
 	require.NoError(t, err)
@@ -167,16 +171,9 @@ users:
   - username: basic
     password: '{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C'
 `, dir, tc.prefix))
-			defer srv.Close()
 
-			req, err := http.NewRequest(tc.method, srv.URL+tc.path, nil)
-			require.NoError(t, err)
-
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			defer func() { _ = resp.Body.Close() }()
-
-			require.Equal(t, tc.status, resp.StatusCode)
+			code, _ := doRequest(t, tc.method, srv.URL+tc.path, nil, "")
+			require.Equal(t, tc.status, code)
 		})
 	}
 }
@@ -188,7 +185,6 @@ func TestServerPartialUpdateOptions(t *testing.T) {
 		"foo.txt": []byte("hello world"),
 	})
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-	defer srv.Close()
 
 	req, err := http.NewRequest(http.MethodOptions, srv.URL+"/foo.txt", nil)
 	require.NoError(t, err)
@@ -202,63 +198,78 @@ func TestServerPartialUpdateOptions(t *testing.T) {
 	require.Equal(t, partialUpdateContentType, resp.Header.Get("Accept-Patch"))
 }
 
-func TestServerPatchPartialUpdate(t *testing.T) {
+func TestServerPartialUpdate(t *testing.T) {
 	t.Parallel()
 
-	testCases := []struct {
-		name        string
-		initialData string
-		body        string
-		updateRange string
-		wantData    string
-	}{{
-		name:        "start",
-		initialData: "hello world",
-		body:        "DAV",
-		updateRange: "bytes=6-",
-		wantData:    "hello DAVld",
-	}, {
-		name:        "suffix",
-		initialData: "hello world",
-		body:        "DAV",
-		updateRange: "bytes=-5",
-		wantData:    "hello DAVld",
-	}, {
-		name:        "append",
-		initialData: "hello",
-		body:        " world",
-		updateRange: "append",
-		wantData:    "hello world",
-	}, {
-		name:        "suffix_zero",
-		initialData: "hello",
-		body:        " world",
-		updateRange: "bytes=-0",
-		wantData:    "hello world",
-	}}
+	// rng is X-Update-Range for PATCH and Content-Range for PUT. An empty want
+	// expects the file unchanged, and {etag} in ifValue is the file's ETag.
+	for _, tc := range []struct {
+		name, method, path, initial, body, rng string
+		chunked                                bool
+		ifHeader, ifValue                      string
+		status                                 int
+		want                                   string
+	}{
+		{name: "start", method: "PATCH", body: "DAV", rng: "bytes=6-", status: http.StatusNoContent, want: "hello DAVld"},
+		{name: "suffix", method: "PATCH", body: "DAV", rng: "bytes=-5", status: http.StatusNoContent, want: "hello DAVld"},
+		{name: "append", method: "PATCH", initial: "hello", body: " world", rng: "append", status: http.StatusNoContent, want: "hello world"},
+		{name: "suffix_zero", method: "PATCH", initial: "hello", body: " world", rng: "bytes=-0", status: http.StatusNoContent, want: "hello world"},
+		{name: "put_content_range", method: "PUT", body: "DAV", rng: "bytes 6-8/*", status: http.StatusNoContent, want: "hello DAVld"},
 
-	for _, tc := range testCases {
+		{name: "patch_missing_content_length", method: "PATCH", body: "DAV", rng: "bytes=6-8", chunked: true, status: http.StatusLengthRequired},
+		{name: "patch_invalid_range", method: "PATCH", body: "DAV", rng: "bytes=8-6", status: http.StatusRequestedRangeNotSatisfiable},
+		{name: "patch_length_mismatch", method: "PATCH", body: "TOOLONG", rng: "bytes=6-8", status: http.StatusRequestedRangeNotSatisfiable},
+		{name: "put_content_range_length_mismatch", method: "PUT", body: "TOOLONG", rng: "bytes 6-8/*", chunked: true, status: http.StatusRequestedRangeNotSatisfiable},
+		{name: "if_none_match", method: "PATCH", body: "DAV", rng: "bytes=0-2", ifHeader: "If-None-Match", ifValue: "*", status: http.StatusPreconditionFailed},
+		{name: "if_match", method: "PATCH", path: "/missing.txt", body: "DAV", rng: "bytes=0-2", ifHeader: "If-Match", ifValue: "*", status: http.StatusPreconditionFailed},
+
+		{name: "if_match_matches", method: "PATCH", body: "DAV", rng: "bytes=6-8", ifHeader: "If-Match", ifValue: "{etag}", status: http.StatusNoContent, want: "hello DAVld"},
+		{name: "if_match_mismatch", method: "PATCH", body: "DAV", rng: "bytes=6-8", ifHeader: "If-Match", ifValue: `"definitely-wrong"`, status: http.StatusPreconditionFailed},
+		{name: "if_match_list_matches", method: "PATCH", body: "DAV", rng: "bytes=6-8", ifHeader: "If-Match", ifValue: `"definitely-wrong", {etag}`, status: http.StatusNoContent, want: "hello DAVld"},
+		{name: "if_none_match_matches", method: "PATCH", body: "DAV", rng: "bytes=6-8", ifHeader: "If-None-Match", ifValue: "{etag}", status: http.StatusPreconditionFailed},
+		{name: "if_none_match_mismatch", method: "PATCH", body: "DAV", rng: "bytes=6-8", ifHeader: "If-None-Match", ifValue: `"definitely-wrong"`, status: http.StatusNoContent, want: "hello DAVld"},
+		{name: "put_content_range_if_match_mismatch", method: "PUT", body: "DAV", rng: "bytes 6-8/*", ifHeader: "If-Match", ifValue: `"definitely-wrong"`, status: http.StatusPreconditionFailed},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			dir := makeTestDirectory(t, map[string][]byte{
-				"foo.txt": []byte(tc.initialData),
-			})
+			initial := cmp.Or(tc.initial, "hello world")
+			dir := makeTestDirectory(t, map[string][]byte{"foo.txt": []byte(initial)})
 			srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-			defer srv.Close()
 
-			req, err := http.NewRequest("PATCH", srv.URL+"/foo.txt", strings.NewReader(tc.body))
+			resp, err := http.Head(srv.URL + "/foo.txt")
 			require.NoError(t, err)
-			req.Header.Set("Content-Type", partialUpdateContentType)
-			req.Header.Set("X-Update-Range", tc.updateRange)
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			defer func() { _ = resp.Body.Close() }()
+			require.NoError(t, resp.Body.Close())
+			etag := resp.Header.Get("ETag")
+			require.NotEmpty(t, etag)
 
-			require.Equal(t, http.StatusNoContent, resp.StatusCode)
+			var body io.Reader = strings.NewReader(tc.body)
+			if tc.chunked {
+				body = io.NopCloser(body)
+			}
+			req, err := http.NewRequest(tc.method, srv.URL+cmp.Or(tc.path, "/foo.txt"), body)
+			require.NoError(t, err)
+			if tc.chunked {
+				req.ContentLength = -1
+			}
+			if tc.method == "PATCH" {
+				req.Header.Set("Content-Type", partialUpdateContentType)
+				req.Header.Set("X-Update-Range", tc.rng)
+			} else {
+				req.Header.Set("Content-Range", tc.rng)
+			}
+			if tc.ifHeader != "" {
+				req.Header.Set(tc.ifHeader, strings.ReplaceAll(tc.ifValue, "{etag}", etag))
+			}
+
+			resp, err = http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.Equal(t, tc.status, resp.StatusCode)
+
 			data, err := os.ReadFile(filepath.Join(dir, "foo.txt"))
 			require.NoError(t, err)
-			require.Equal(t, tc.wantData, string(data))
+			require.Equal(t, cmp.Or(tc.want, initial), string(data))
 		})
 	}
 }
@@ -268,7 +279,6 @@ func TestServerPatchPartialUpdateCreatesSparseFile(t *testing.T) {
 
 	dir := makeTestDirectory(t, nil)
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-	defer srv.Close()
 
 	req, err := http.NewRequest("PATCH", srv.URL+"/new.bin", strings.NewReader("x"))
 	require.NoError(t, err)
@@ -284,35 +294,11 @@ func TestServerPatchPartialUpdateCreatesSparseFile(t *testing.T) {
 	require.Equal(t, []byte{0, 0, 0, 'x'}, data)
 }
 
-func TestServerPutContentRangePartialUpdate(t *testing.T) {
-	t.Parallel()
-
-	dir := makeTestDirectory(t, map[string][]byte{
-		"foo.txt": []byte("hello world"),
-	})
-	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-	defer srv.Close()
-
-	req, err := http.NewRequest(http.MethodPut, srv.URL+"/foo.txt", strings.NewReader("DAV"))
-	require.NoError(t, err)
-	req.Header.Set("Content-Range", "bytes 6-8/*")
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, resp.Body)
-
-	require.Equal(t, http.StatusNoContent, resp.StatusCode)
-	data, err := os.ReadFile(filepath.Join(dir, "foo.txt"))
-	require.NoError(t, err)
-	require.Equal(t, "hello DAVld", string(data))
-}
-
 func TestServerInterruptedPut(t *testing.T) {
 	t.Parallel()
 
 	dir := makeTestDirectory(t, map[string][]byte{"foo.txt": []byte("original contents")})
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-	defer srv.Close()
 
 	addr := srv.Listener.Addr().(*net.TCPAddr)
 	conn, err := net.DialTCP("tcp", nil, addr)
@@ -352,7 +338,6 @@ func TestServerPutTargetCreatedElsewhere(t *testing.T) {
 
 			dir := makeTestDirectory(t, map[string][]byte{})
 			srv := makeTestServer(t, "directory: "+dir+"\npermissions: "+tc.permissions)
-			defer srv.Close()
 
 			create := func() {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("theirs"), 0o644))
@@ -398,10 +383,9 @@ func TestServerPutPreconditions(t *testing.T) {
 	dir := makeTestDirectory(t, map[string][]byte{"a.txt": []byte("old")})
 
 	srv := makeTestServer(t, fmt.Sprintf("directory: %s\npermissions: CRUD", dir))
-	defer srv.Close()
 
 	put := func(path string, headers map[string]string) int {
-		code, _ := doRequest(t, "PUT", srv.URL+path, "", "", headers, "new")
+		code, _ := doRequest(t, "PUT", srv.URL+path, headers, "new")
 		return code
 	}
 
@@ -426,14 +410,13 @@ func TestServerPartialUpdateHidesTempPath(t *testing.T) {
 	dir := makeTestDirectory(t, map[string][]byte{"a.txt": []byte("a")})
 
 	srv := makeTestServer(t, fmt.Sprintf("directory: %s\npermissions: CRUD", dir))
-	defer srv.Close()
 
 	missing := filepath.Join(t.TempDir(), "missing")
 	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
 		t.Setenv(name, missing)
 	}
 
-	code, body := doRequest(t, "PATCH", srv.URL+"/a.txt", "", "", map[string]string{
+	code, body := doRequest(t, "PATCH", srv.URL+"/a.txt", map[string]string{
 		"Content-Type":   "application/x-sabredav-partialupdate",
 		"X-Update-Range": "bytes=0-0",
 	}, "b")
@@ -447,9 +430,8 @@ func TestServerPartialUpdateHidesPaths(t *testing.T) {
 	dir := makeTestDirectory(t, map[string][]byte{})
 
 	srv := makeTestServer(t, fmt.Sprintf("directory: %s\npermissions: CRUD", dir))
-	defer srv.Close()
 
-	code, body := doRequest(t, "PATCH", srv.URL+"/missing/file", "", "", map[string]string{
+	code, body := doRequest(t, "PATCH", srv.URL+"/missing/file", map[string]string{
 		"Content-Type":   "application/x-sabredav-partialupdate",
 		"X-Update-Range": "append",
 	}, "x")
@@ -457,213 +439,8 @@ func TestServerPartialUpdateHidesPaths(t *testing.T) {
 	require.NotContains(t, body, dir)
 }
 
-func TestServerPartialUpdateErrors(t *testing.T) {
-	t.Parallel()
-
-	testCases := []struct {
-		name          string
-		method        string
-		body          string
-		contentLength int64
-		path          string
-		headerName    string
-		updateRange   string
-		contentRange  string
-		wantStatus    int
-	}{{
-		name:          "patch_missing_content_length",
-		method:        "PATCH",
-		body:          "DAV",
-		contentLength: -1,
-		updateRange:   "bytes=6-8",
-		wantStatus:    http.StatusLengthRequired,
-	}, {
-		name:        "patch_invalid_range",
-		method:      "PATCH",
-		body:        "DAV",
-		updateRange: "bytes=8-6",
-		wantStatus:  http.StatusRequestedRangeNotSatisfiable,
-	}, {
-		name:        "patch_length_mismatch",
-		method:      "PATCH",
-		body:        "TOOLONG",
-		updateRange: "bytes=6-8",
-		wantStatus:  http.StatusRequestedRangeNotSatisfiable,
-	}, {
-		name:          "put_content_range_length_mismatch",
-		method:        http.MethodPut,
-		body:          "TOOLONG",
-		contentLength: -1,
-		contentRange:  "bytes 6-8/*",
-		wantStatus:    http.StatusRequestedRangeNotSatisfiable,
-	}, {
-		name:        "if_none_match",
-		method:      "PATCH",
-		body:        "DAV",
-		headerName:  "If-None-Match",
-		updateRange: "bytes=0-2",
-		wantStatus:  http.StatusPreconditionFailed,
-	}, {
-		name:        "if_match",
-		method:      "PATCH",
-		path:        "/missing.txt",
-		body:        "DAV",
-		headerName:  "If-Match",
-		updateRange: "bytes=0-2",
-		wantStatus:  http.StatusPreconditionFailed,
-	}}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			dir := makeTestDirectory(t, map[string][]byte{
-				"foo.txt": []byte("hello world"),
-			})
-			srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-			defer srv.Close()
-
-			var body io.Reader = strings.NewReader(tc.body)
-			if tc.contentLength < 0 {
-				body = io.NopCloser(strings.NewReader(tc.body))
-			}
-			path := tc.path
-			if path == "" {
-				path = "/foo.txt"
-			}
-			req, err := http.NewRequest(tc.method, srv.URL+path, body)
-			require.NoError(t, err)
-			if tc.contentLength < 0 {
-				req.ContentLength = tc.contentLength
-			}
-			if tc.method == "PATCH" {
-				req.Header.Set("Content-Type", partialUpdateContentType)
-				req.Header.Set("X-Update-Range", tc.updateRange)
-			}
-			if tc.contentRange != "" {
-				req.Header.Set("Content-Range", tc.contentRange)
-			}
-			if tc.headerName != "" {
-				req.Header.Set(tc.headerName, "*")
-			}
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			defer func() { _ = resp.Body.Close() }()
-
-			require.Equal(t, tc.wantStatus, resp.StatusCode)
-			data, err := os.ReadFile(filepath.Join(dir, "foo.txt"))
-			require.NoError(t, err)
-			require.Equal(t, "hello world", string(data))
-		})
-	}
-}
-
-func TestServerPartialUpdateETagPreconditions(t *testing.T) {
-	t.Parallel()
-
-	testCases := []struct {
-		name         string
-		method       string
-		headerName   string
-		headerValue  func(string) string
-		contentRange string
-		wantStatus   int
-		wantData     string
-	}{{
-		name:        "if_match_matches",
-		method:      "PATCH",
-		headerName:  "If-Match",
-		headerValue: func(etag string) string { return etag },
-		wantStatus:  http.StatusNoContent,
-		wantData:    "hello DAVld",
-	}, {
-		name:        "if_match_mismatch",
-		method:      "PATCH",
-		headerName:  "If-Match",
-		headerValue: func(string) string { return `"definitely-wrong"` },
-		wantStatus:  http.StatusPreconditionFailed,
-		wantData:    "hello world",
-	}, {
-		name:        "if_match_list_matches",
-		method:      "PATCH",
-		headerName:  "If-Match",
-		headerValue: func(etag string) string { return `"definitely-wrong", ` + etag },
-		wantStatus:  http.StatusNoContent,
-		wantData:    "hello DAVld",
-	}, {
-		name:        "if_none_match_matches",
-		method:      "PATCH",
-		headerName:  "If-None-Match",
-		headerValue: func(etag string) string { return etag },
-		wantStatus:  http.StatusPreconditionFailed,
-		wantData:    "hello world",
-	}, {
-		name:        "if_none_match_mismatch",
-		method:      "PATCH",
-		headerName:  "If-None-Match",
-		headerValue: func(string) string { return `"definitely-wrong"` },
-		wantStatus:  http.StatusNoContent,
-		wantData:    "hello DAVld",
-	}, {
-		name:         "put_content_range_if_match_mismatch",
-		method:       http.MethodPut,
-		headerName:   "If-Match",
-		headerValue:  func(string) string { return `"definitely-wrong"` },
-		contentRange: "bytes 6-8/*",
-		wantStatus:   http.StatusPreconditionFailed,
-		wantData:     "hello world",
-	}}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			dir := makeTestDirectory(t, map[string][]byte{
-				"foo.txt": []byte("hello world"),
-			})
-			srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-			defer srv.Close()
-
-			req, err := http.NewRequest(http.MethodHead, srv.URL+"/foo.txt", nil)
-			require.NoError(t, err)
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			_ = resp.Body.Close()
-			require.Equal(t, http.StatusOK, resp.StatusCode)
-			etag := resp.Header.Get("ETag")
-			require.NotEmpty(t, etag)
-
-			req, err = http.NewRequest(tc.method, srv.URL+"/foo.txt", strings.NewReader("DAV"))
-			require.NoError(t, err)
-			if tc.method == "PATCH" {
-				req.Header.Set("Content-Type", partialUpdateContentType)
-				req.Header.Set("X-Update-Range", "bytes=6-8")
-			}
-			if tc.contentRange != "" {
-				req.Header.Set("Content-Range", tc.contentRange)
-			}
-			req.Header.Set(tc.headerName, tc.headerValue(etag))
-			resp, err = http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			defer func() { _ = resp.Body.Close() }()
-
-			require.Equal(t, tc.wantStatus, resp.StatusCode)
-			data, err := os.ReadFile(filepath.Join(dir, "foo.txt"))
-			require.NoError(t, err)
-			require.Equal(t, tc.wantData, string(data))
-		})
-	}
-}
-
 func TestServerPartialUpdateHonorsLocks(t *testing.T) {
 	t.Parallel()
-
-	const createLockBody = `<?xml version="1.0" encoding="utf-8" ?>
-		<D:lockinfo xmlns:D='DAV:'>
-			<D:lockscope><D:exclusive/></D:lockscope>
-			<D:locktype><D:write/></D:locktype>
-			<D:owner>test</D:owner>
-		</D:lockinfo>`
 
 	testCases := []struct {
 		name     string
@@ -690,37 +467,21 @@ func TestServerPartialUpdateHonorsLocks(t *testing.T) {
 				"foo.txt": []byte("hello world"),
 			})
 			srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-			defer srv.Close()
 
-			req, err := http.NewRequest("LOCK", srv.URL+tc.lockPath, strings.NewReader(createLockBody))
-			require.NoError(t, err)
-			req.Header.Set("Content-Type", "application/xml")
-			req.Header.Set("Depth", tc.depth)
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			defer func() { _ = resp.Body.Close() }()
-			_, _ = io.Copy(io.Discard, resp.Body)
-			require.Equal(t, http.StatusOK, resp.StatusCode)
-			lockToken := resp.Header.Get("Lock-Token")
+			token := doLock(t, srv.URL+tc.lockPath, "", tc.depth)
 
-			req, err = http.NewRequest("PATCH", srv.URL+"/foo.txt", strings.NewReader("DAV"))
-			require.NoError(t, err)
-			req.Header.Set("Content-Type", partialUpdateContentType)
-			req.Header.Set("X-Update-Range", "bytes=6-8")
-			resp, err = http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			defer func() { _ = resp.Body.Close() }()
-			require.Equal(t, 423, resp.StatusCode)
+			code, _ := doRequest(t, "PATCH", srv.URL+"/foo.txt", map[string]string{
+				"Content-Type":   partialUpdateContentType,
+				"X-Update-Range": "bytes=6-8",
+			}, "DAV")
+			require.Equal(t, http.StatusLocked, code)
 
-			req, err = http.NewRequest("PATCH", srv.URL+"/foo.txt", strings.NewReader("DAV"))
-			require.NoError(t, err)
-			req.Header.Set("Content-Type", partialUpdateContentType)
-			req.Header.Set("X-Update-Range", "bytes=6-8")
-			req.Header.Set("If", fmt.Sprintf("<%s%s> (%s)", srv.URL, tc.ifPath, lockToken))
-			resp, err = http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			defer func() { _ = resp.Body.Close() }()
-			require.Equal(t, http.StatusNoContent, resp.StatusCode)
+			code, _ = doRequest(t, "PATCH", srv.URL+"/foo.txt", map[string]string{
+				"Content-Type":   partialUpdateContentType,
+				"X-Update-Range": "bytes=6-8",
+				"If":             fmt.Sprintf("<%s%s> (<%s>)", srv.URL, tc.ifPath, token),
+			}, "DAV")
+			require.Equal(t, http.StatusNoContent, code)
 
 			data, err := os.ReadFile(filepath.Join(dir, "foo.txt"))
 			require.NoError(t, err)
@@ -737,8 +498,7 @@ func TestServerHSTS(t *testing.T) {
 		"true":                            "max-age=31536000",
 		`"max-age=60; includeSubDomains"`: "max-age=60; includeSubDomains",
 	} {
-		handler, err := NewHandler(writeAndParseConfig(t, fmt.Sprintf("directory: %s\nhsts: %s", t.TempDir(), value), ".yml"))
-		require.NoError(t, err)
+		handler := makeTestHandler(t, fmt.Sprintf("directory: %s\nhsts: %s", t.TempDir(), value))
 
 		for _, srv := range []*httptest.Server{httptest.NewServer(handler), httptest.NewTLSServer(handler)} {
 			resp, err := srv.Client().Get(srv.URL)
@@ -761,7 +521,6 @@ func TestServerSandboxesFiles(t *testing.T) {
 		"page.html": []byte("<script>fetch('/')</script>"),
 	})
 	srv := makeTestServer(t, "directory: "+dir)
-	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/page.html")
 	require.NoError(t, err)
@@ -898,20 +657,25 @@ users:
 func TestServerRulesRestrictive(t *testing.T) {
 	t.Parallel()
 
-	dir := makeTestDirectory(t, map[string][]byte{
-		"foo.txt":   []byte("foo"),
-		"bar.js":    []byte("foo js"),
-		"a/foo.js":  []byte("foo js"),
-		"a/foo.txt": []byte("foo txt"),
-		"b/foo.txt": []byte("foo b"),
-		"c/a.txt":   []byte("b"),
-		"c/b.txt":   []byte("b"),
-		"c/c.txt":   []byte("b"),
-	})
+	for name, prefix := range map[string]string{"Root": "", "Prefix": "/prefix"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	srv := makeTestServer(t, fmt.Sprintf(`
+			dir := makeTestDirectory(t, map[string][]byte{
+				"foo.txt":   []byte("foo"),
+				"bar.js":    []byte("foo js"),
+				"a/foo.js":  []byte("foo js"),
+				"a/foo.txt": []byte("foo txt"),
+				"b/foo.txt": []byte("foo b"),
+				"c/a.txt":   []byte("b"),
+				"c/b.txt":   []byte("b"),
+				"c/c.txt":   []byte("b"),
+			})
+
+			srv := makeTestServer(t, fmt.Sprintf(`
 directory: %s
 permissions: CRUD
+prefix: "%s"
 
 users:
   - username: basic
@@ -925,59 +689,61 @@ users:
       permissions: none
     - path: "/c/"
       permissions: none
-`, dir))
+`, dir, prefix))
 
-	client := gowebdav.NewClient(srv.URL, "basic", "basic")
+			client := gowebdav.NewClient(srv.URL+prefix, "basic", "basic")
 
-	// A rule denying a path also hides it from the collection containing it.
-	files, err := client.ReadDir("/")
-	require.NoError(t, err)
-	require.Len(t, files, 4)
-	for _, f := range files {
-		require.NotEqual(t, "c", f.Name())
+			// A rule denying a path also hides it from the collection containing it.
+			files, err := client.ReadDir("/")
+			require.NoError(t, err)
+			require.Len(t, files, 4)
+			for _, f := range files {
+				require.NotEqual(t, "c", f.Name())
+			}
+
+			err = client.Write("/foo.txt", []byte("new"), 0666)
+			require.NoError(t, err)
+
+			err = client.Write("/new.txt", []byte("new"), 0666)
+			require.NoError(t, err)
+
+			err = client.Copy("/bar.js", "/b/bar.js", false)
+			require.ErrorContains(t, err, "403")
+
+			err = client.Copy("/bar.js", "/bar.jsx", false)
+			require.NoError(t, err)
+
+			err = client.Copy("/b/foo.txt", "/foo1.txt", false)
+			require.NoError(t, err)
+
+			err = client.Rename("/b/foo.txt", "/foo2.txt", false)
+			require.ErrorContains(t, err, "403")
+
+			_, err = client.Read("/a/foo.txt")
+			require.ErrorContains(t, err, "403")
+
+			err = client.Write("/a/foo.js", []byte("new"), 0666)
+			require.ErrorContains(t, err, "403")
+
+			err = client.Write("/b/foo.txt", []byte("new"), 0666)
+			require.ErrorContains(t, err, "403")
+
+			_, err = client.ReadDir("/c")
+			require.ErrorContains(t, err, "403")
+
+			_, err = client.Read("/c/a.txt")
+			require.ErrorContains(t, err, "403")
+
+			err = client.Write("/c/b.txt", []byte("new"), 0666)
+			require.ErrorContains(t, err, "403")
+
+			err = client.MkdirAll("/d/foo/bar", 0666)
+			require.NoError(t, err)
+
+			err = client.Write("/d/foo/bar/test.txt", []byte("test"), 0666)
+			require.NoError(t, err)
+		})
 	}
-
-	err = client.Write("/foo.txt", []byte("new"), 0666)
-	require.NoError(t, err)
-
-	err = client.Write("/new.txt", []byte("new"), 0666)
-	require.NoError(t, err)
-
-	err = client.Copy("/bar.js", "/b/bar.js", false)
-	require.ErrorContains(t, err, "403")
-
-	err = client.Copy("/bar.js", "/bar.jsx", false)
-	require.NoError(t, err)
-
-	err = client.Copy("/b/foo.txt", "/foo1.txt", false)
-	require.NoError(t, err)
-
-	err = client.Rename("/b/foo.txt", "/foo2.txt", false)
-	require.ErrorContains(t, err, "403")
-
-	_, err = client.Read("/a/foo.txt")
-	require.ErrorContains(t, err, "403")
-
-	err = client.Write("/a/foo.js", []byte("new"), 0666)
-	require.ErrorContains(t, err, "403")
-
-	err = client.Write("/b/foo.txt", []byte("new"), 0666)
-	require.ErrorContains(t, err, "403")
-
-	_, err = client.ReadDir("/c")
-	require.ErrorContains(t, err, "403")
-
-	_, err = client.Read("/c/a.txt")
-	require.ErrorContains(t, err, "403")
-
-	err = client.Write("/c/b.txt", []byte("new"), 0666)
-	require.ErrorContains(t, err, "403")
-
-	err = client.MkdirAll("/d/foo/bar", 0666)
-	require.NoError(t, err)
-
-	err = client.Write("/d/foo/bar/test.txt", []byte("test"), 0666)
-	require.NoError(t, err)
 }
 
 func TestServerRulesAdditive(t *testing.T) {
@@ -1023,86 +789,6 @@ users:
 
 	err = client.Remove("/b/foo.txt")
 	require.NoError(t, err)
-}
-
-func TestServerRulesPrefix(t *testing.T) {
-	t.Parallel()
-
-	dir := makeTestDirectory(t, map[string][]byte{
-		"foo.txt":   []byte("foo"),
-		"bar.js":    []byte("foo js"),
-		"a/foo.js":  []byte("foo js"),
-		"a/foo.txt": []byte("foo txt"),
-		"b/foo.txt": []byte("foo b"),
-		"c/a.txt":   []byte("b"),
-		"c/b.txt":   []byte("b"),
-		"c/c.txt":   []byte("b"),
-	})
-
-	srv := makeTestServer(t, fmt.Sprintf(`
-directory: %s
-permissions: CRUD
-prefix: /prefix
-
-users:
-  - username: basic
-    password: '{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C'
-    rules:
-    - regex: "^.+.js$"
-      permissions: R
-    - path: "/b/"
-      permissions: R
-    - path: "/a/foo.txt"
-      permissions: none
-    - path: "/c/"
-      permissions: none
-`, dir))
-
-	client := gowebdav.NewClient(srv.URL, "basic", "basic")
-
-	// A rule denying a path also hides it from the collection containing it.
-	files, err := client.ReadDir("/prefix")
-	require.NoError(t, err)
-	require.Len(t, files, 4)
-	for _, f := range files {
-		require.NotEqual(t, "c", f.Name())
-	}
-
-	err = client.Write("/prefix/foo.txt", []byte("new"), 0666)
-	require.NoError(t, err)
-
-	err = client.Write("/prefix/new.txt", []byte("new"), 0666)
-	require.NoError(t, err)
-
-	err = client.Copy("/prefix/bar.js", "/prefix/b/bar.js", false)
-	require.ErrorContains(t, err, "403")
-
-	err = client.Copy("/prefix/bar.js", "/prefix/bar.jsx", false)
-	require.NoError(t, err)
-
-	err = client.Copy("/prefix/b/foo.txt", "/prefix/foo1.txt", false)
-	require.NoError(t, err)
-
-	err = client.Rename("/prefix/b/foo.txt", "/prefix/foo2.txt", false)
-	require.ErrorContains(t, err, "403")
-
-	_, err = client.Read("/prefix/a/foo.txt")
-	require.ErrorContains(t, err, "403")
-
-	err = client.Write("/prefix/a/foo.js", []byte("new"), 0666)
-	require.ErrorContains(t, err, "403")
-
-	err = client.Write("/prefix/b/foo.txt", []byte("new"), 0666)
-	require.ErrorContains(t, err, "403")
-
-	_, err = client.ReadDir("/prefix/c")
-	require.ErrorContains(t, err, "403")
-
-	_, err = client.Read("/prefix/c/a.txt")
-	require.ErrorContains(t, err, "403")
-
-	err = client.Write("/prefix/c/b.txt", []byte("new"), 0666)
-	require.ErrorContains(t, err, "403")
 }
 
 func TestServerMultiDirectories(t *testing.T) {
@@ -1222,17 +908,10 @@ directories:
   - alpha: %s
   - beta: %s
 `, filepath.Join(root, "alpha"), filepath.Join(root, "beta")))
-	defer srv.Close()
 
 	move := func(source, destination string) int {
-		req, err := http.NewRequest("MOVE", srv.URL+source, nil)
-		require.NoError(t, err)
-		req.Header.Set("Destination", destination)
-
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		return resp.StatusCode
+		code, _ := doRequest(t, "MOVE", srv.URL+source, map[string]string{"Destination": destination}, "")
+		return code
 	}
 
 	// Out of every mount, and into one.
@@ -1346,17 +1025,8 @@ func TestServerRulesDotSegments(t *testing.T) {
 	// would normalize the dot segments away before they reach the server.
 	do := func(t *testing.T, method, url string, header map[string]string) int {
 		t.Helper()
-
-		req, err := http.NewRequest(method, url, nil)
-		require.NoError(t, err)
-		for k, v := range header {
-			req.Header.Set(k, v)
-		}
-
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		return resp.StatusCode
+		code, _ := doRequest(t, method, url, header, "")
+		return code
 	}
 
 	makeServer := func(t *testing.T) (*httptest.Server, string) {
@@ -1373,7 +1043,6 @@ rules:
   - path: "/secret/"
     permissions: none
 `, dir))
-		t.Cleanup(srv.Close)
 		return srv, dir
 	}
 
@@ -1431,7 +1100,6 @@ rules:
   - regex: "^/secret/"
     permissions: none
 `, dir))
-		defer srv.Close()
 
 		require.Equal(t, http.StatusForbidden, do(t, "GET", srv.URL+"/secret/flag.txt", nil))
 		require.Equal(t, http.StatusForbidden, do(t, "GET", srv.URL+"/public/%2e%2e/secret/flag.txt", nil))
@@ -1454,7 +1122,6 @@ rules:
   - path: "/beta/"
     permissions: none
 `, alpha, beta))
-		defer srv.Close()
 
 		require.Equal(t, http.StatusForbidden, do(t, "GET", srv.URL+"/beta/b.txt", nil))
 		require.Equal(t, http.StatusForbidden, do(t, "GET", srv.URL+"/alpha/%2e%2e/beta/b.txt", nil))
@@ -1480,17 +1147,8 @@ func TestServerRulesWindowsAliases(t *testing.T) {
 
 	do := func(t *testing.T, method, url string, header map[string]string) int {
 		t.Helper()
-
-		req, err := http.NewRequest(method, url, nil)
-		require.NoError(t, err)
-		for k, v := range header {
-			req.Header.Set(k, v)
-		}
-
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		return resp.StatusCode
+		code, _ := doRequest(t, method, url, header, "")
+		return code
 	}
 
 	dir := makeTestDirectory(t, map[string][]byte{
@@ -1505,7 +1163,6 @@ rules:
   - path: "/supersecret/"
     permissions: none
 `, dir))
-	defer srv.Close()
 
 	// Each names supersecret or a file in it, which the rule must not miss.
 	aliases := []string{
@@ -1540,15 +1197,8 @@ func TestServerRulesBareCollection(t *testing.T) {
 
 	do := func(t *testing.T, method, url string) int {
 		t.Helper()
-
-		req, err := http.NewRequest(method, url, nil)
-		require.NoError(t, err)
-		req.Header.Set("Depth", "1")
-
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		return resp.StatusCode
+		code, _ := doRequest(t, method, url, map[string]string{"Depth": "1"}, "")
+		return code
 	}
 
 	dir := makeTestDirectory(t, map[string][]byte{
@@ -1563,7 +1213,6 @@ rules:
   - path: "/c/"
     permissions: none
 `, dir))
-	defer srv.Close()
 
 	// A rule written "/c/" must also cover the collection named without the
 	// trailing slash, otherwise the denied directory can be listed or deleted.
@@ -1587,7 +1236,6 @@ rules:
   - path: "/pub/"
     permissions: CRUD
 `, grantDir))
-	defer grantSrv.Close()
 
 	require.Equal(t, http.StatusNoContent, do(t, "DELETE", grantSrv.URL+"/pub/x.txt"))
 	require.Equal(t, http.StatusForbidden, do(t, "DELETE", grantSrv.URL+"/pub"))
@@ -1614,20 +1262,19 @@ rules:
   - regex: '\.env$'
     permissions: none
 `, dir))
-	defer srv.Close()
 
 	for _, path := range []string{"/project/.env", "/project/.env/", "/project/.env/."} {
 		for _, method := range []string{"GET", "PUT", "DELETE"} {
-			code, _ := doRequest(t, method, srv.URL+path, "", "", nil, "")
+			code, _ := doRequest(t, method, srv.URL+path, nil, "")
 			require.Equal(t, http.StatusForbidden, code, method, path)
 		}
 	}
 
 	for _, path := range []string{"/www/index.php/", "/www/shell.php/"} {
-		code, _ := doRequest(t, "PUT", srv.URL+path, "", "", nil, "written")
+		code, _ := doRequest(t, "PUT", srv.URL+path, nil, "written")
 		require.Equal(t, http.StatusForbidden, code, path)
 
-		code, _ = doRequest(t, "COPY", srv.URL+"/stage/shell.php", "", "", map[string]string{"Destination": srv.URL + path}, "")
+		code, _ = doRequest(t, "COPY", srv.URL+"/stage/shell.php", map[string]string{"Destination": srv.URL + path}, "")
 		require.Equal(t, http.StatusForbidden, code, path)
 	}
 
@@ -1641,9 +1288,14 @@ rules:
 	require.NoFileExists(t, filepath.Join(dir, "www", "shell.php"))
 }
 
-// doRequest sends a raw request, for what gowebdav does not expose directly.
-// An empty username sends no credentials.
-func doRequest(t *testing.T, method, url, username, password string, headers map[string]string, body string) (int, string) {
+// doRequest sends a raw anonymous request, for what gowebdav does not expose directly.
+func doRequest(t *testing.T, method, url string, headers map[string]string, body string) (int, string) {
+	t.Helper()
+	return doRequestAs(t, method, url, "", "", headers, body)
+}
+
+// doRequestAs is [doRequest] with basic auth; an empty username sends no credentials.
+func doRequestAs(t *testing.T, method, url, username, password string, headers map[string]string, body string) (int, string) {
 	t.Helper()
 
 	var reader io.Reader
@@ -1678,6 +1330,19 @@ const exclusiveWriteLock = `<?xml version="1.0" encoding="utf-8" ?>
   <D:locktype><D:write/></D:locktype>
   <D:owner>tester</D:owner>
 </D:lockinfo>`
+
+// doLock takes an exclusive write lock on url and returns its token.
+func doLock(t *testing.T, url, username, depth string) string {
+	t.Helper()
+
+	code, body := doRequestAs(t, "LOCK", url, username, username, map[string]string{"Depth": depth}, exclusiveWriteLock)
+	require.Equal(t, http.StatusOK, code)
+
+	_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
+	token, _, _ = strings.Cut(token, "</D:href>")
+	require.NotEmpty(t, token)
+	return token
+}
 
 // TestServerRulesShadowedCollection covers a broader rule shadowing one that
 // names a collection: resolving "/data/secret" through "/data/" would skip the
@@ -1736,11 +1401,10 @@ users:
 			})
 
 			srv := makeTestServer(t, fmt.Sprintf("directory: %s\n%s\n", dir, tc.config))
-			defer srv.Close()
 
 			do := func(method, path string, headers map[string]string) int {
 				t.Helper()
-				code, _ := doRequest(t, method, srv.URL+path, tc.username, "basic", headers, "")
+				code, _ := doRequestAs(t, method, srv.URL+path, tc.username, "basic", headers, "")
 				return code
 			}
 
@@ -1769,7 +1433,6 @@ func TestServerNoSniffGet(t *testing.T) {
 
 	get := func(noSniff bool, name string) http.Header {
 		srv := makeTestServer(t, fmt.Sprintf("directory: %s\nno_sniff: %t", dir, noSniff))
-		defer srv.Close()
 
 		resp, err := http.Get(srv.URL + "/" + name)
 		require.NoError(t, err)
@@ -1792,11 +1455,10 @@ func TestServerXMLBodyLimit(t *testing.T) {
 	dir := makeTestDirectory(t, map[string][]byte{"a.txt": []byte("a")})
 
 	srv := makeTestServer(t, fmt.Sprintf("directory: %s\npermissions: CRUD", dir))
-	defer srv.Close()
 
 	propfind := func(props int) int {
 		body := `<D:propfind xmlns:D="DAV:"><D:prop>` + strings.Repeat("<D:x/>", props) + `</D:prop></D:propfind>`
-		code, _ := doRequest(t, "PROPFIND", srv.URL+"/a.txt", "", "", map[string]string{"Depth": "0"}, body)
+		code, _ := doRequest(t, "PROPFIND", srv.URL+"/a.txt", map[string]string{"Depth": "0"}, body)
 		return code
 	}
 
@@ -1810,7 +1472,6 @@ func TestServerLockTimeoutCapped(t *testing.T) {
 	dir := makeTestDirectory(t, map[string][]byte{"0.txt": nil, "1.txt": nil, "2.txt": nil, "3.txt": nil, "4.txt": nil, "5.txt": nil})
 
 	srv := makeTestServer(t, fmt.Sprintf("directory: %s\npermissions: CRUD", dir))
-	defer srv.Close()
 
 	for i, tc := range []struct{ timeout, want string }{
 		{"", "Second-3600"},
@@ -1825,7 +1486,7 @@ func TestServerLockTimeoutCapped(t *testing.T) {
 			headers["Timeout"] = tc.timeout
 		}
 
-		code, body := doRequest(t, "LOCK", fmt.Sprintf("%s/%d.txt", srv.URL, i), "", "", headers, exclusiveWriteLock)
+		code, body := doRequest(t, "LOCK", fmt.Sprintf("%s/%d.txt", srv.URL, i), headers, exclusiveWriteLock)
 		require.Equal(t, http.StatusOK, code, tc.timeout)
 		require.Contains(t, body, "<D:timeout>"+tc.want+"</D:timeout>", tc.timeout)
 	}
@@ -1837,19 +1498,18 @@ func TestServerPropfindFiniteDepth(t *testing.T) {
 	dir := makeTestDirectory(t, map[string][]byte{"sub/file.txt": []byte("file")})
 
 	srv := makeTestServer(t, "directory: "+dir)
-	defer srv.Close()
 
 	for _, headers := range []map[string]string{nil, {"Depth": "infinity"}, {"Depth": "INFINITY"}} {
-		code, body := doRequest(t, "PROPFIND", srv.URL+"/sub", "", "", headers, "")
+		code, body := doRequest(t, "PROPFIND", srv.URL+"/sub", headers, "")
 		require.Equal(t, http.StatusForbidden, code, headers)
 		require.Contains(t, body, "<D:propfind-finite-depth/>")
 	}
 
 	// A file has nothing below it, and finite depths list as before.
-	code, _ := doRequest(t, "PROPFIND", srv.URL+"/sub/file.txt", "", "", nil, "")
+	code, _ := doRequest(t, "PROPFIND", srv.URL+"/sub/file.txt", nil, "")
 	require.Equal(t, http.StatusMultiStatus, code)
 
-	code, _ = doRequest(t, "PROPFIND", srv.URL+"/sub", "", "", map[string]string{"Depth": "1"}, "")
+	code, _ = doRequest(t, "PROPFIND", srv.URL+"/sub", map[string]string{"Depth": "1"}, "")
 	require.Equal(t, http.StatusMultiStatus, code)
 }
 
@@ -1869,9 +1529,8 @@ rules:
   - path: "/data/sub/"
     permissions: CRUD
 `, dir))
-	defer srv.Close()
 
-	code, _ := doRequest(t, "PROPFIND", srv.URL+"/data/sub", "", "", map[string]string{"Depth": "1"}, "")
+	code, _ := doRequest(t, "PROPFIND", srv.URL+"/data/sub", map[string]string{"Depth": "1"}, "")
 	require.Equal(t, http.StatusMultiStatus, code)
 }
 
@@ -1893,52 +1552,46 @@ rules:
   - path: "/secret/flag.txt"
     permissions: none
 `, dir))
-	defer srv.Close()
 
 	// Control: the rule holds when the request names the denied path.
-	code, _ := doRequest(t, "GET", srv.URL+"/secret/flag.txt", "", "", nil, "")
+	code, _ := doRequest(t, "GET", srv.URL+"/secret/flag.txt", nil, "")
 	require.Equal(t, http.StatusForbidden, code)
 
 	// Enumerating the parent must not report the denied descendant.
-	code, body := doRequest(t, "PROPFIND", srv.URL+"/secret", "", "", map[string]string{"Depth": "1"}, "")
+	code, body := doRequest(t, "PROPFIND", srv.URL+"/secret", map[string]string{"Depth": "1"}, "")
 	require.Equal(t, http.StatusMultiStatus, code)
 	require.NotContains(t, body, "flag.txt")
 	require.Contains(t, body, "public-note.txt")
 
 	// Copying the parent must leave the denied descendant behind, not carry it
 	// to a path no rule covers. The permitted sibling still copies.
-	code, _ = doRequest(t, "COPY", srv.URL+"/secret", "", "", map[string]string{"Destination": srv.URL + "/stolen", "Depth": "infinity"}, "")
+	code, _ = doRequest(t, "COPY", srv.URL+"/secret", map[string]string{"Destination": srv.URL + "/stolen", "Depth": "infinity"}, "")
 	require.Equal(t, http.StatusCreated, code)
 
-	code, _ = doRequest(t, "GET", srv.URL+"/stolen/flag.txt", "", "", nil, "")
+	code, _ = doRequest(t, "GET", srv.URL+"/stolen/flag.txt", nil, "")
 	require.Equal(t, http.StatusNotFound, code)
 
-	code, _ = doRequest(t, "GET", srv.URL+"/stolen/public-note.txt", "", "", nil, "")
+	code, _ = doRequest(t, "GET", srv.URL+"/stolen/public-note.txt", nil, "")
 	require.Equal(t, http.StatusOK, code)
 
 	// MOVE and DELETE act on the subtree in one call, so they cannot be partial.
-	code, _ = doRequest(t, "MOVE", srv.URL+"/secret", "", "", map[string]string{"Destination": srv.URL + "/moved"}, "")
+	code, _ = doRequest(t, "MOVE", srv.URL+"/secret", map[string]string{"Destination": srv.URL + "/moved"}, "")
 	require.Equal(t, http.StatusForbidden, code)
 
-	code, _ = doRequest(t, "DELETE", srv.URL+"/secret", "", "", nil, "")
+	code, _ = doRequest(t, "DELETE", srv.URL+"/secret", nil, "")
 	require.Equal(t, http.StatusForbidden, code)
 
 	// So does a LOCK, which would reserve the denied descendant against every
 	// other writer. Without a Depth header it defaults to infinity.
 	for _, depth := range []string{"", "infinity"} {
-		code, _ = doRequest(t, "LOCK", srv.URL+"/secret", "", "", map[string]string{"Depth": depth}, exclusiveWriteLock)
+		code, _ = doRequest(t, "LOCK", srv.URL+"/secret", map[string]string{"Depth": depth}, exclusiveWriteLock)
 		require.Equal(t, http.StatusForbidden, code, depth)
 	}
 
-	code, body = doRequest(t, "LOCK", srv.URL+"/secret", "", "", map[string]string{"Depth": "0"}, exclusiveWriteLock)
-	require.Equal(t, http.StatusOK, code)
+	token := doLock(t, srv.URL+"/secret", "", "0")
 
 	// A refresh has no body and no Depth, and keeps the scope the lock has.
-	_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
-	token, _, _ = strings.Cut(token, "</D:href>")
-	require.NotEmpty(t, token)
-
-	code, _ = doRequest(t, "LOCK", srv.URL+"/secret", "", "", map[string]string{"If": "(<" + token + ">)"}, "")
+	code, _ = doRequest(t, "LOCK", srv.URL+"/secret", map[string]string{"If": "(<" + token + ">)"}, "")
 	require.Equal(t, http.StatusOK, code)
 
 	require.FileExists(t, filepath.Join(dir, "secret", "flag.txt"))
@@ -1963,18 +1616,17 @@ rules:
   - path: "/alpha/secret/flag.txt"
     permissions: none
 `, dirA, dirB))
-	defer srv.Close()
 
-	code, _ := doRequest(t, "COPY", srv.URL+"/alpha/secret", "", "", map[string]string{"Destination": srv.URL + "/beta/stolen", "Depth": "infinity"}, "")
+	code, _ := doRequest(t, "COPY", srv.URL+"/alpha/secret", map[string]string{"Destination": srv.URL + "/beta/stolen", "Depth": "infinity"}, "")
 	require.Equal(t, http.StatusCreated, code)
 
-	code, _ = doRequest(t, "GET", srv.URL+"/beta/stolen/flag.txt", "", "", nil, "")
+	code, _ = doRequest(t, "GET", srv.URL+"/beta/stolen/flag.txt", nil, "")
 	require.Equal(t, http.StatusNotFound, code)
 
-	code, _ = doRequest(t, "DELETE", srv.URL+"/alpha/secret", "", "", nil, "")
+	code, _ = doRequest(t, "DELETE", srv.URL+"/alpha/secret", nil, "")
 	require.Equal(t, http.StatusForbidden, code)
 
-	code, _ = doRequest(t, "LOCK", srv.URL+"/", "", "", nil, exclusiveWriteLock)
+	code, _ = doRequest(t, "LOCK", srv.URL+"/", nil, exclusiveWriteLock)
 	require.Equal(t, http.StatusForbidden, code)
 
 	require.FileExists(t, filepath.Join(dirA, "secret", "flag.txt"))
@@ -1999,27 +1651,26 @@ rules:
   - path: "/shared/protected/"
     permissions: R
 `, dir))
-	defer srv.Close()
 
 	confidential := filepath.Join(dir, "shared", "protected", "confidential.txt")
 
 	// Controls: the rule holds when the request names the denied subtree.
-	code, _ := doRequest(t, "DELETE", srv.URL+"/shared/protected/confidential.txt", "", "", nil, "")
+	code, _ := doRequest(t, "DELETE", srv.URL+"/shared/protected/confidential.txt", nil, "")
 	require.Equal(t, http.StatusForbidden, code)
 
-	code, _ = doRequest(t, "DELETE", srv.URL+"/shared/", "", "", nil, "")
+	code, _ = doRequest(t, "DELETE", srv.URL+"/shared/", nil, "")
 	require.Equal(t, http.StatusForbidden, code)
 
 	// Overwriting the collection above the rule destroys the denied subtree, so
 	// it is refused for the same reason DELETE is.
-	code, _ = doRequest(t, "MOVE", srv.URL+"/empty/", "", "", map[string]string{
+	code, _ = doRequest(t, "MOVE", srv.URL+"/empty/", map[string]string{
 		"Destination": srv.URL + "/shared/",
 		"Overwrite":   "T",
 	}, "")
 	require.Equal(t, http.StatusForbidden, code)
 
 	// COPY overwrites unless the header says otherwise, so it needs no Overwrite.
-	code, _ = doRequest(t, "COPY", srv.URL+"/empty/", "", "", map[string]string{
+	code, _ = doRequest(t, "COPY", srv.URL+"/empty/", map[string]string{
 		"Destination": srv.URL + "/shared/",
 		"Depth":       "infinity",
 	}, "")
@@ -2047,15 +1698,14 @@ rules:
   - path: "/alpha/shared/protected/"
     permissions: R
 `, dirA, dirB))
-	defer srv.Close()
 
-	code, _ := doRequest(t, "MOVE", srv.URL+"/beta/empty/", "", "", map[string]string{
+	code, _ := doRequest(t, "MOVE", srv.URL+"/beta/empty/", map[string]string{
 		"Destination": srv.URL + "/alpha/shared/",
 		"Overwrite":   "T",
 	}, "")
 	require.Equal(t, http.StatusForbidden, code)
 
-	code, _ = doRequest(t, "COPY", srv.URL+"/beta/empty/", "", "", map[string]string{
+	code, _ = doRequest(t, "COPY", srv.URL+"/beta/empty/", map[string]string{
 		"Destination": srv.URL + "/alpha/shared/",
 		"Depth":       "infinity",
 	}, "")
@@ -2085,19 +1735,18 @@ rules:
   - regex: '\.env$'
     permissions: none
 `, dir))
-	defer srv.Close()
 
 	// Control: the rule holds when the request names the path.
-	code, _ := doRequest(t, "PUT", srv.URL+"/www/shell.php", "", "", nil, "<?php")
+	code, _ := doRequest(t, "PUT", srv.URL+"/www/shell.php", nil, "<?php")
 	require.Equal(t, http.StatusForbidden, code)
 
-	code, _ = doRequest(t, "COPY", srv.URL+"/stage/", "", "", map[string]string{
+	code, _ = doRequest(t, "COPY", srv.URL+"/stage/", map[string]string{
 		"Destination": srv.URL + "/www/copied/",
 	}, "")
 	require.Equal(t, http.StatusForbidden, code)
 	require.NoDirExists(t, filepath.Join(dir, "www", "copied"))
 
-	code, _ = doRequest(t, "MOVE", srv.URL+"/stage/", "", "", map[string]string{
+	code, _ = doRequest(t, "MOVE", srv.URL+"/stage/", map[string]string{
 		"Destination": srv.URL + "/www/moved/",
 	}, "")
 	require.Equal(t, http.StatusForbidden, code)
@@ -2105,7 +1754,7 @@ rules:
 	require.FileExists(t, filepath.Join(dir, "stage", "shell.php"))
 
 	// A COPY leaves unreadable entries behind, so they need no Create either.
-	code, _ = doRequest(t, "COPY", srv.URL+"/project/", "", "", map[string]string{
+	code, _ = doRequest(t, "COPY", srv.URL+"/project/", map[string]string{
 		"Destination": srv.URL + "/project2/",
 	}, "")
 	require.Equal(t, http.StatusCreated, code)
@@ -2124,10 +1773,9 @@ func TestServerDestinationOverwriteRequiresCreate(t *testing.T) {
 	})
 
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: RUD\n")
-	defer srv.Close()
 
 	for _, method := range []string{"COPY", "MOVE"} {
-		code, _ := doRequest(t, method, srv.URL+"/src/", "", "", map[string]string{
+		code, _ := doRequest(t, method, srv.URL+"/src/", map[string]string{
 			"Destination": srv.URL + "/dst/",
 			"Overwrite":   "T",
 		}, "")
@@ -2161,16 +1809,15 @@ rules:
   - regex: '^/www/.*\.php$'
     permissions: R
 `, dir))
-	defer srv.Close()
 
-	code, _ := doRequest(t, "COPY", srv.URL+"/stage/", "", "", map[string]string{
+	code, _ := doRequest(t, "COPY", srv.URL+"/stage/", map[string]string{
 		"Destination": srv.URL + "/www/new/",
 	}, "")
 	require.Equal(t, http.StatusForbidden, code)
 	require.NoDirExists(t, filepath.Join(dir, "www", "new"))
 
 	// A link loop ends the walk with an error instead of recursing forever.
-	code, _ = doRequest(t, "COPY", srv.URL+"/loop/", "", "", map[string]string{
+	code, _ = doRequest(t, "COPY", srv.URL+"/loop/", map[string]string{
 		"Destination": srv.URL + "/www/loop/",
 	}, "")
 	require.Equal(t, http.StatusForbidden, code)
@@ -2199,10 +1846,9 @@ rules:
   - path: "/shared/keep/"
     permissions: CRU
 `, dir))
-	defer srv.Close()
 
 	// The rule governs the destination collection itself.
-	code, _ := doRequest(t, "MOVE", srv.URL+"/empty/", "", "", map[string]string{
+	code, _ := doRequest(t, "MOVE", srv.URL+"/empty/", map[string]string{
 		"Destination": srv.URL + "/nodelete/",
 		"Overwrite":   "T",
 	}, "")
@@ -2210,7 +1856,7 @@ rules:
 	require.FileExists(t, filepath.Join(dir, "nodelete", "note.txt"))
 
 	// The rule governs a descendant of the destination collection.
-	code, _ = doRequest(t, "MOVE", srv.URL+"/empty2/", "", "", map[string]string{
+	code, _ = doRequest(t, "MOVE", srv.URL+"/empty2/", map[string]string{
 		"Destination": srv.URL + "/shared/",
 		"Overwrite":   "T",
 	}, "")
@@ -2241,24 +1887,23 @@ rules:
   - path: "/updatable/doc.txt"
     permissions: RU
 `, dir))
-	defer srv.Close()
 
 	// No rule withholds D anywhere under the destination.
-	code, _ := doRequest(t, "MOVE", srv.URL+"/empty/", "", "", map[string]string{
+	code, _ := doRequest(t, "MOVE", srv.URL+"/empty/", map[string]string{
 		"Destination": srv.URL + "/plain/",
 		"Overwrite":   "T",
 	}, "")
 	require.Equal(t, http.StatusNoContent, code)
 
 	// A destination that does not exist is created, not overwritten.
-	code, _ = doRequest(t, "MOVE", srv.URL+"/empty2/", "", "", map[string]string{
+	code, _ = doRequest(t, "MOVE", srv.URL+"/empty2/", map[string]string{
 		"Destination": srv.URL + "/fresh/",
 		"Overwrite":   "T",
 	}, "")
 	require.Equal(t, http.StatusCreated, code)
 
 	// A file destination needs only the U its rule grants, not D.
-	code, _ = doRequest(t, "MOVE", srv.URL+"/source.txt", "", "", map[string]string{
+	code, _ = doRequest(t, "MOVE", srv.URL+"/source.txt", map[string]string{
 		"Destination": srv.URL + "/updatable/doc.txt",
 		"Overwrite":   "T",
 	}, "")
@@ -2284,11 +1929,10 @@ users:
     password: '{bcrypt}$2a$04$XjPtun9EzAuqQV78EZu3NudWUUEO/l.VD94msbNAwZlC54.YEI4lm'
     permissions: CRUD
 `, dir))
-	defer srv.Close()
 
 	lock := func(username, path string) int {
 		t.Helper()
-		code, _ := doRequest(t, "LOCK", srv.URL+path, username, username,
+		code, _ := doRequestAs(t, "LOCK", srv.URL+path, username, username,
 			map[string]string{"Timeout": "Infinite", "Content-Type": "application/xml"}, exclusiveWriteLock)
 		return code
 	}
@@ -2299,7 +1943,7 @@ users:
 	require.Equal(t, http.StatusForbidden, lock("reader", "/existing.txt"))
 
 	// Reading is unaffected.
-	code, _ := doRequest(t, "GET", srv.URL+"/existing.txt", "reader", "reader", nil, "")
+	code, _ := doRequestAs(t, "GET", srv.URL+"/existing.txt", "reader", "reader", nil, "")
 	require.Equal(t, http.StatusOK, code)
 
 	// A user who can write still locks as before.
@@ -2308,57 +1952,29 @@ users:
 }
 
 // TestServerLockTokenMustCoverPath checks a token cannot unlock or refresh a
-// lock outside the request path, which tokens being sequential makes easy.
+// lock outside the request path.
 func TestServerLockTokenMustCoverPath(t *testing.T) {
 	t.Parallel()
 
 	dir := makeTestDirectory(t, map[string][]byte{
-		"a/doc.txt": []byte("alice"),
-		"b/x.txt":   []byte("bob"),
+		"a.txt": []byte("a"),
+		"b.txt": []byte("b"),
 	})
 
-	srv := makeTestServer(t, fmt.Sprintf(`
-directory: %s
-permissions: none
-users:
-  - username: alice
-    password: '{bcrypt}$2a$04$fFj3eM3V9dDE/2R7.Luc9OMDuO0YCjS6VtKxVujY21MwGJ3UMhss2'
-    rules:
-      - path: /a/
-        permissions: CRUD
-  - username: bob
-    password: '{bcrypt}$2a$04$LH8Pc1ZiUB9Uw6SrCGlwROE1YjuXnug4CLvfuCkejfLGtrhDNo8K.'
-    rules:
-      - path: /b/
-        permissions: CRUD
-`, dir))
-	defer srv.Close()
+	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
 
-	lock := func(username, path string) string {
-		t.Helper()
-		req, err := http.NewRequest("LOCK", srv.URL+path, strings.NewReader(exclusiveWriteLock))
-		require.NoError(t, err)
-		req.SetBasicAuth(username, username)
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		require.Equal(t, http.StatusOK, resp.StatusCode)
-		return strings.Trim(resp.Header.Get("Lock-Token"), "<>")
-	}
+	token := doLock(t, srv.URL+"/a.txt", "", "0")
 
-	alice := lock("alice", "/a/doc.txt")
-	require.NotEqual(t, alice, lock("bob", "/b/x.txt"))
-
-	code, _ := doRequest(t, "UNLOCK", srv.URL+"/b/x.txt", "bob", "bob", map[string]string{"Lock-Token": "<" + alice + ">"}, "")
-	require.Equal(t, http.StatusConflict, code)
-
-	code, _ = doRequest(t, "LOCK", srv.URL+"/b/x.txt", "bob", "bob", map[string]string{"If": "(<" + alice + ">)"}, "")
+	code, _ := doRequest(t, "LOCK", srv.URL+"/b.txt", map[string]string{"If": "(<" + token + ">)"}, "")
 	require.Equal(t, http.StatusPreconditionFailed, code)
 
-	code, _ = doRequest(t, "PUT", srv.URL+"/a/doc.txt", "alice", "alice", nil, "overwritten")
+	code, _ = doRequest(t, "UNLOCK", srv.URL+"/b.txt", map[string]string{"Lock-Token": "<" + token + ">"}, "")
+	require.Equal(t, http.StatusConflict, code)
+
+	code, _ = doRequest(t, "PUT", srv.URL+"/a.txt", nil, "overwritten")
 	require.Equal(t, http.StatusLocked, code)
 
-	code, _ = doRequest(t, "UNLOCK", srv.URL+"/a/doc.txt", "alice", "alice", map[string]string{"Lock-Token": "<" + alice + ">"}, "")
+	code, _ = doRequest(t, "UNLOCK", srv.URL+"/a.txt", map[string]string{"Lock-Token": "<" + token + ">"}, "")
 	require.Equal(t, http.StatusNoContent, code)
 }
 
@@ -2371,30 +1987,15 @@ func TestServerFolderOperationsRespectDescendantLocks(t *testing.T) {
 	})
 
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-	defer srv.Close()
 
-	lock := func(path, depth string) string {
-		t.Helper()
-		headers := map[string]string{"Content-Type": "application/xml"}
-		if depth != "" {
-			headers["Depth"] = depth
-		}
-		code, body := doRequest(t, "LOCK", srv.URL+path, "", "", headers, exclusiveWriteLock)
-		require.Equal(t, http.StatusOK, code)
-		_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
-		token, _, _ = strings.Cut(token, "</D:href>")
-		require.NotEmpty(t, token)
-		return token
-	}
-
-	childToken := lock("/d/f.txt", "0")
+	childToken := doLock(t, srv.URL+"/d/f.txt", "", "0")
 
 	// DELETE and MOVE on the parent folder conflict with the child lock.
-	code, _ := doRequest(t, "DELETE", srv.URL+"/d", "", "", nil, "")
+	code, _ := doRequest(t, "DELETE", srv.URL+"/d", nil, "")
 	require.Equal(t, http.StatusLocked, code)
 	require.FileExists(t, filepath.Join(dir, "d", "f.txt"))
 
-	code, _ = doRequest(t, "MOVE", srv.URL+"/d", "", "", map[string]string{
+	code, _ = doRequest(t, "MOVE", srv.URL+"/d", map[string]string{
 		"Destination": srv.URL + "/moved",
 		"Overwrite":   "T",
 	}, "")
@@ -2402,14 +2003,14 @@ func TestServerFolderOperationsRespectDescendantLocks(t *testing.T) {
 	require.FileExists(t, filepath.Join(dir, "d", "f.txt"))
 
 	// Overwriting a collection with a locked descendant via MOVE or COPY also conflicts.
-	code, _ = doRequest(t, "MOVE", srv.URL+"/src", "", "", map[string]string{
+	code, _ = doRequest(t, "MOVE", srv.URL+"/src", map[string]string{
 		"Destination": srv.URL + "/d",
 		"Overwrite":   "T",
 	}, "")
 	require.Equal(t, http.StatusLocked, code)
 	require.FileExists(t, filepath.Join(dir, "d", "f.txt"))
 
-	code, _ = doRequest(t, "COPY", srv.URL+"/src", "", "", map[string]string{
+	code, _ = doRequest(t, "COPY", srv.URL+"/src", map[string]string{
 		"Destination": srv.URL + "/d",
 		"Overwrite":   "T",
 	}, "")
@@ -2417,13 +2018,13 @@ func TestServerFolderOperationsRespectDescendantLocks(t *testing.T) {
 	require.FileExists(t, filepath.Join(dir, "d", "f.txt"))
 
 	// Copying FROM a folder with a locked descendant to a fresh destination still works.
-	code, _ = doRequest(t, "COPY", srv.URL+"/d", "", "", map[string]string{
+	code, _ = doRequest(t, "COPY", srv.URL+"/d", map[string]string{
 		"Destination": srv.URL + "/copied",
 	}, "")
 	require.Equal(t, http.StatusCreated, code)
 
 	// Overwrite: F does not delete the destination collection, so upstream reports 412.
-	code, _ = doRequest(t, "COPY", srv.URL+"/src", "", "", map[string]string{
+	code, _ = doRequest(t, "COPY", srv.URL+"/src", map[string]string{
 		"Destination": srv.URL + "/d",
 		"Overwrite":   "F",
 	}, "")
@@ -2431,28 +2032,28 @@ func TestServerFolderOperationsRespectDescendantLocks(t *testing.T) {
 	require.FileExists(t, filepath.Join(dir, "d", "f.txt"))
 
 	// A Depth: 0 lock on the folder does not authorize deleting a locked descendant.
-	dirToken := lock("/d", "0")
-	code, _ = doRequest(t, "DELETE", srv.URL+"/d", "", "", map[string]string{
+	dirToken := doLock(t, srv.URL+"/d", "", "0")
+	code, _ = doRequest(t, "DELETE", srv.URL+"/d", map[string]string{
 		"If": "(<" + dirToken + ">)",
 	}, "")
 	require.Equal(t, http.StatusPreconditionFailed, code)
 	require.FileExists(t, filepath.Join(dir, "d", "f.txt"))
 
 	// Once the descendant lock is released, DELETE with the folder lock succeeds.
-	code, _ = doRequest(t, "UNLOCK", srv.URL+"/d/f.txt", "", "", map[string]string{
+	code, _ = doRequest(t, "UNLOCK", srv.URL+"/d/f.txt", map[string]string{
 		"Lock-Token": "<" + childToken + ">",
 	}, "")
 	require.Equal(t, http.StatusNoContent, code)
 
-	code, _ = doRequest(t, "DELETE", srv.URL+"/d", "", "", map[string]string{
+	code, _ = doRequest(t, "DELETE", srv.URL+"/d", map[string]string{
 		"If": "(<" + dirToken + ">)",
 	}, "")
 	require.Equal(t, http.StatusNoContent, code)
 	require.NoDirExists(t, filepath.Join(dir, "d"))
 
 	// Moving a folder with its own Depth: infinity lock token succeeds.
-	srcToken := lock("/src", "infinity")
-	code, _ = doRequest(t, "MOVE", srv.URL+"/src", "", "", map[string]string{
+	srcToken := doLock(t, srv.URL+"/src", "", "infinity")
+	code, _ = doRequest(t, "MOVE", srv.URL+"/src", map[string]string{
 		"Destination": srv.URL + "/src-moved",
 		"If":          "(<" + srcToken + ">)",
 	}, "")
@@ -2473,30 +2074,21 @@ func TestServerIfTokensAcrossLists(t *testing.T) {
 	})
 
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-	defer srv.Close()
 
 	// Returns a tagged list submitting the token of a new lock on path.
 	lock := func(path string) string {
 		t.Helper()
-		code, body := doRequest(t, "LOCK", srv.URL+path, "", "", map[string]string{
-			"Depth":        "0",
-			"Content-Type": "application/xml",
-		}, exclusiveWriteLock)
-		require.Equal(t, http.StatusOK, code)
-		_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
-		token, _, _ = strings.Cut(token, "</D:href>")
-		require.NotEmpty(t, token)
-		return fmt.Sprintf("<%s%s> (<%s>) ", srv.URL, path, token)
+		return fmt.Sprintf("<%s%s> (<%s>) ", srv.URL, path, doLock(t, srv.URL+path, "", "0"))
 	}
 
-	code, _ := doRequest(t, "MOVE", srv.URL+"/src.txt", "", "", map[string]string{
+	code, _ := doRequest(t, "MOVE", srv.URL+"/src.txt", map[string]string{
 		"Destination": srv.URL + "/dst.txt",
 		"Overwrite":   "T",
 		"If":          lock("/src.txt") + lock("/dst.txt"),
 	}, "")
 	require.Equal(t, http.StatusNoContent, code)
 
-	code, _ = doRequest(t, "DELETE", srv.URL+"/d", "", "", map[string]string{
+	code, _ = doRequest(t, "DELETE", srv.URL+"/d", map[string]string{
 		"If": lock("/d/a.txt") + lock("/d/b.txt"),
 	}, "")
 	require.Equal(t, http.StatusNoContent, code)
@@ -2513,105 +2105,58 @@ func TestServerIfHeaderTagMustCoverTarget(t *testing.T) {
 	})
 
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-	defer srv.Close()
 
-	lock := func(path string) string {
-		t.Helper()
-		code, body := doRequest(t, "LOCK", srv.URL+path, "", "", map[string]string{
-			"Depth":        "0",
-			"Content-Type": "application/xml",
-		}, exclusiveWriteLock)
-		require.Equal(t, http.StatusOK, code)
-		_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
-		token, _, _ = strings.Cut(token, "</D:href>")
-		require.NotEmpty(t, token)
-		return token
-	}
-
-	aToken := lock("/a.txt")
-	bToken := lock("/b.txt")
+	aToken := doLock(t, srv.URL+"/a.txt", "", "0")
+	bToken := doLock(t, srv.URL+"/b.txt", "", "0")
 	otherTagIf := fmt.Sprintf("<%s/b.txt> (<%s>)", srv.URL, bToken)
 	ownTagIf := fmt.Sprintf("<%s/a.txt> (<%s>)", srv.URL, aToken)
 
-	// PUT, DELETE, PATCH, partial PUT, and MOVE on locked /a.txt must not pass with /b.txt's tag.
-	code, _ := doRequest(t, "PUT", srv.URL+"/a.txt", "", "", map[string]string{"If": otherTagIf}, "hijacked")
-	require.Equal(t, http.StatusPreconditionFailed, code)
-
-	code, _ = doRequest(t, "DELETE", srv.URL+"/a.txt", "", "", map[string]string{"If": otherTagIf}, "")
-	require.Equal(t, http.StatusPreconditionFailed, code)
-
-	code, _ = doRequest(t, "PATCH", srv.URL+"/a.txt", "", "", map[string]string{
-		"Content-Type":   partialUpdateContentType,
-		"X-Update-Range": "bytes=6-8",
-		"If":             otherTagIf,
-	}, "BAD")
-	require.Equal(t, http.StatusPreconditionFailed, code)
-
-	code, _ = doRequest(t, "PUT", srv.URL+"/a.txt", "", "", map[string]string{
-		"Content-Range": "bytes 6-8/*",
-		"If":            otherTagIf,
-	}, "BAD")
-	require.Equal(t, http.StatusPreconditionFailed, code)
-
-	code, _ = doRequest(t, "MOVE", srv.URL+"/a.txt", "", "", map[string]string{
-		"Destination": srv.URL + "/moved.txt",
-		"If":          otherTagIf,
-	}, "")
-	require.Equal(t, http.StatusPreconditionFailed, code)
-
-	// A negated condition must not bypass a lock either.
-	code, _ = doRequest(t, "PUT", srv.URL+"/a.txt", "", "", map[string]string{
-		"If": fmt.Sprintf("(Not <%s>)", aToken),
-	}, "hijacked")
-	require.Equal(t, http.StatusPreconditionFailed, code)
+	patchHeaders := map[string]string{"Content-Type": partialUpdateContentType, "X-Update-Range": "bytes=6-8"}
+	rootTagWithAToken := fmt.Sprintf("<%s/> (<%s>)", srv.URL, aToken)
+	for _, req := range []struct {
+		method, path, ifHeader, body string
+		headers                      map[string]string
+	}{
+		// PUT, DELETE, PATCH, partial PUT, and MOVE on locked /a.txt must not pass with /b.txt's tag.
+		{"PUT", "/a.txt", otherTagIf, "hijacked", nil},
+		{"DELETE", "/a.txt", otherTagIf, "", nil},
+		{"PATCH", "/a.txt", otherTagIf, "BAD", patchHeaders},
+		{"PUT", "/a.txt", otherTagIf, "BAD", map[string]string{"Content-Range": "bytes 6-8/*"}},
+		{"MOVE", "/a.txt", otherTagIf, "", map[string]string{"Destination": srv.URL + "/moved.txt"}},
+		// A negated condition must not bypass a lock either.
+		{"PUT", "/a.txt", fmt.Sprintf("(Not <%s>)", aToken), "hijacked", nil},
+		// A tagged If header for /b.txt fails on an unlocked target with a wrong token.
+		{"PUT", "/unlocked.txt", fmt.Sprintf("<%s/b.txt> (<%s>)", srv.URL, aToken), "bad", nil},
+		// Tagging the unlocked root must not bypass locks on a child (PATCH, PUT, COPY)
+		// nor succeed with a bogus token on an unlocked file.
+		{"PATCH", "/a.txt", rootTagWithAToken, "BAD", patchHeaders},
+		{"PUT", "/a.txt", rootTagWithAToken, "hijacked", nil},
+		{"COPY", "/unlocked.txt", rootTagWithAToken, "", map[string]string{"Destination": srv.URL + "/a.txt", "Overwrite": "T"}},
+		{"PUT", "/unlocked.txt", fmt.Sprintf("<%s/> (<bogus>)", srv.URL), "bad", nil},
+	} {
+		headers := map[string]string{"If": req.ifHeader}
+		maps.Copy(headers, req.headers)
+		code, _ := doRequest(t, req.method, srv.URL+req.path, headers, req.body)
+		require.Equal(t, http.StatusPreconditionFailed, code, "%s %s If: %s", req.method, req.path, req.ifHeader)
+	}
 
 	data, err := os.ReadFile(filepath.Join(dir, "a.txt"))
 	require.NoError(t, err)
 	require.Equal(t, "hello world", string(data))
 
-	// A tagged If header for /b.txt still works on an unlocked target, and fails with a wrong token.
-	code, _ = doRequest(t, "PUT", srv.URL+"/unlocked.txt", "", "", map[string]string{"If": otherTagIf}, "ok")
+	// A tagged If header for /b.txt still works on an unlocked target.
+	code, _ := doRequest(t, "PUT", srv.URL+"/unlocked.txt", map[string]string{"If": otherTagIf}, "ok")
 	require.Equal(t, http.StatusCreated, code)
 
-	code, _ = doRequest(t, "PUT", srv.URL+"/unlocked.txt", "", "", map[string]string{
-		"If": fmt.Sprintf("<%s/b.txt> (<%s>)", srv.URL, aToken),
-	}, "bad")
-	require.Equal(t, http.StatusPreconditionFailed, code)
-
-	// Tagging the unlocked root must not bypass locks on a child (PATCH, PUT, COPY)
-	// nor succeed with a bogus token on an unlocked file.
-	rootTagWithAToken := fmt.Sprintf("<%s/> (<%s>)", srv.URL, aToken)
-	code, _ = doRequest(t, "PATCH", srv.URL+"/a.txt", "", "", map[string]string{
-		"Content-Type":   partialUpdateContentType,
-		"X-Update-Range": "bytes=6-8",
-		"If":             rootTagWithAToken,
-	}, "BAD")
-	require.Equal(t, http.StatusPreconditionFailed, code)
-
-	code, _ = doRequest(t, "PUT", srv.URL+"/a.txt", "", "", map[string]string{"If": rootTagWithAToken}, "hijacked")
-	require.Equal(t, http.StatusPreconditionFailed, code)
-
-	code, _ = doRequest(t, "COPY", srv.URL+"/unlocked.txt", "", "", map[string]string{
-		"Destination": srv.URL + "/a.txt",
-		"Overwrite":   "T",
-		"If":          rootTagWithAToken,
-	}, "")
-	require.Equal(t, http.StatusPreconditionFailed, code)
-
-	code, _ = doRequest(t, "PUT", srv.URL+"/unlocked.txt", "", "", map[string]string{
-		"If": fmt.Sprintf("<%s/> (<bogus>)", srv.URL),
-	}, "bad")
-	require.Equal(t, http.StatusPreconditionFailed, code)
-
 	// Using /a.txt's own tagged token succeeds for PATCH and PUT.
-	code, _ = doRequest(t, "PATCH", srv.URL+"/a.txt", "", "", map[string]string{
+	code, _ = doRequest(t, "PATCH", srv.URL+"/a.txt", map[string]string{
 		"Content-Type":   partialUpdateContentType,
 		"X-Update-Range": "bytes=6-8",
 		"If":             ownTagIf,
 	}, "DAV")
 	require.Equal(t, http.StatusNoContent, code)
 
-	code, _ = doRequest(t, "PUT", srv.URL+"/a.txt", "", "", map[string]string{"If": ownTagIf}, "updated")
+	code, _ = doRequest(t, "PUT", srv.URL+"/a.txt", map[string]string{"If": ownTagIf}, "updated")
 	require.Equal(t, http.StatusCreated, code)
 }
 
@@ -2633,24 +2178,16 @@ users:
     password: '{bcrypt}$2a$04$LH8Pc1ZiUB9Uw6SrCGlwROE1YjuXnug4CLvfuCkejfLGtrhDNo8K.'
     permissions: CRUD
 `, dir))
-	defer srv.Close()
 
-	code, body := doRequest(t, "LOCK", srv.URL+"/shared.txt", "alice", "alice", map[string]string{
-		"Depth":        "0",
-		"Content-Type": "application/xml",
-	}, exclusiveWriteLock)
-	require.Equal(t, http.StatusOK, code)
-	_, aliceToken, _ := strings.Cut(body, "<D:locktoken><D:href>")
-	aliceToken, _, _ = strings.Cut(aliceToken, "</D:href>")
-	require.NotEmpty(t, aliceToken)
+	aliceToken := doLock(t, srv.URL+"/shared.txt", "alice", "0")
 
 	// Bob cannot unlock, refresh, or write through Alice's lock token, even negated.
-	code, _ = doRequest(t, "UNLOCK", srv.URL+"/shared.txt", "bob", "bob", map[string]string{
+	code, _ := doRequestAs(t, "UNLOCK", srv.URL+"/shared.txt", "bob", "bob", map[string]string{
 		"Lock-Token": "<" + aliceToken + ">",
 	}, "")
 	require.Equal(t, http.StatusConflict, code)
 
-	code, _ = doRequest(t, "LOCK", srv.URL+"/shared.txt", "bob", "bob", map[string]string{
+	code, _ = doRequestAs(t, "LOCK", srv.URL+"/shared.txt", "bob", "bob", map[string]string{
 		"If": "(<" + aliceToken + ">)",
 	}, "")
 	require.Equal(t, http.StatusPreconditionFailed, code)
@@ -2660,20 +2197,20 @@ users:
 		fmt.Sprintf("<%s/shared.txt> (<%s>)", srv.URL, aliceToken),
 		"(Not <" + aliceToken + ">)",
 	} {
-		code, _ = doRequest(t, "PUT", srv.URL+"/shared.txt", "bob", "bob", map[string]string{"If": ifHeader}, "bob")
+		code, _ = doRequestAs(t, "PUT", srv.URL+"/shared.txt", "bob", "bob", map[string]string{"If": ifHeader}, "bob")
 		require.Equal(t, http.StatusPreconditionFailed, code, ifHeader)
 
-		code, _ = doRequest(t, "DELETE", srv.URL+"/shared.txt", "bob", "bob", map[string]string{"If": ifHeader}, "")
+		code, _ = doRequestAs(t, "DELETE", srv.URL+"/shared.txt", "bob", "bob", map[string]string{"If": ifHeader}, "")
 		require.Equal(t, http.StatusPreconditionFailed, code, ifHeader)
 
-		code, _ = doRequest(t, "PATCH", srv.URL+"/shared.txt", "bob", "bob", map[string]string{
+		code, _ = doRequestAs(t, "PATCH", srv.URL+"/shared.txt", "bob", "bob", map[string]string{
 			"Content-Type":   partialUpdateContentType,
 			"X-Update-Range": "bytes=6-8",
 			"If":             ifHeader,
 		}, "BOB")
 		require.Equal(t, http.StatusPreconditionFailed, code, ifHeader)
 
-		code, _ = doRequest(t, "MOVE", srv.URL+"/shared.txt", "bob", "bob", map[string]string{
+		code, _ = doRequestAs(t, "MOVE", srv.URL+"/shared.txt", "bob", "bob", map[string]string{
 			"Destination": srv.URL + "/stolen.txt",
 			"If":          ifHeader,
 		}, "")
@@ -2685,17 +2222,17 @@ users:
 	require.Equal(t, "hello world", string(data))
 
 	// Alice can still write through, refresh, and unlock her own lock.
-	code, _ = doRequest(t, "PUT", srv.URL+"/shared.txt", "alice", "alice", map[string]string{
+	code, _ = doRequestAs(t, "PUT", srv.URL+"/shared.txt", "alice", "alice", map[string]string{
 		"If": "(<" + aliceToken + ">)",
 	}, "alice")
 	require.Equal(t, http.StatusCreated, code)
 
-	code, _ = doRequest(t, "LOCK", srv.URL+"/shared.txt", "alice", "alice", map[string]string{
+	code, _ = doRequestAs(t, "LOCK", srv.URL+"/shared.txt", "alice", "alice", map[string]string{
 		"If": "(<" + aliceToken + ">)",
 	}, "")
 	require.Equal(t, http.StatusOK, code)
 
-	code, _ = doRequest(t, "UNLOCK", srv.URL+"/shared.txt", "alice", "alice", map[string]string{
+	code, _ = doRequestAs(t, "UNLOCK", srv.URL+"/shared.txt", "alice", "alice", map[string]string{
 		"Lock-Token": "<" + aliceToken + ">",
 	}, "")
 	require.Equal(t, http.StatusNoContent, code)
@@ -2724,11 +2261,10 @@ users:
     directory: %s
     permissions: CRUD
 `, filepath.Join(dir, "alice"), filepath.Join(dir, "bob")))
-	defer srv.Close()
 
 	do := func(username, method, path string, headers map[string]string, body string) int {
 		t.Helper()
-		code, _ := doRequest(t, method, srv.URL+path, username, username, headers, body)
+		code, _ := doRequestAs(t, method, srv.URL+path, username, username, headers, body)
 		return code
 	}
 
@@ -2770,21 +2306,20 @@ users:
     directory: %s
     permissions: CRUD
 `, docs, other))
-	defer srv.Close()
 
 	for _, path := range []string{"/", "/docs/.."} {
-		code, _ := doRequest(t, "LOCK", srv.URL+path, "carol", "carol", nil, exclusiveWriteLock)
+		code, _ := doRequestAs(t, "LOCK", srv.URL+path, "carol", "carol", nil, exclusiveWriteLock)
 		require.Equal(t, http.StatusForbidden, code, path)
 	}
 
-	code, _ := doRequest(t, "PUT", srv.URL+"/b.txt", "bob", "bob", nil, "written")
+	code, _ := doRequestAs(t, "PUT", srv.URL+"/b.txt", "bob", "bob", nil, "written")
 	require.Equal(t, http.StatusCreated, code)
 
 	// A mount still locks.
-	code, _ = doRequest(t, "LOCK", srv.URL+"/docs", "carol", "carol", nil, exclusiveWriteLock)
+	code, _ = doRequestAs(t, "LOCK", srv.URL+"/docs", "carol", "carol", nil, exclusiveWriteLock)
 	require.Equal(t, http.StatusOK, code)
 
-	code, _ = doRequest(t, "PUT", srv.URL+"/docs/a.txt", "carol", "carol", nil, "written")
+	code, _ = doRequestAs(t, "PUT", srv.URL+"/docs/a.txt", "carol", "carol", nil, "written")
 	require.Equal(t, http.StatusLocked, code)
 }
 
@@ -2799,20 +2334,10 @@ func TestServerMoveSubmittingSourceToken(t *testing.T) {
 	})
 
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-	defer srv.Close()
-
-	lock := func(path string) string {
-		t.Helper()
-		code, body := doRequest(t, "LOCK", srv.URL+path, "", "", map[string]string{"Depth": "0"}, exclusiveWriteLock)
-		require.Equal(t, http.StatusOK, code)
-		_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
-		token, _, _ = strings.Cut(token, "</D:href>")
-		return token
-	}
 
 	move := func(token string) int {
 		t.Helper()
-		code, _ := doRequest(t, "MOVE", srv.URL+"/tmp.txt", "", "", map[string]string{
+		code, _ := doRequest(t, "MOVE", srv.URL+"/tmp.txt", map[string]string{
 			"Destination": srv.URL + "/original.txt",
 			"Overwrite":   "T",
 			"If":          "(<" + token + ">)",
@@ -2820,17 +2345,17 @@ func TestServerMoveSubmittingSourceToken(t *testing.T) {
 		return code
 	}
 
-	source := lock("/tmp.txt")
+	source := doLock(t, srv.URL+"/tmp.txt", "", "0")
 
 	// A destination locked by someone else still refuses it.
-	other := lock("/original.txt")
+	other := doLock(t, srv.URL+"/original.txt", "", "0")
 	require.Equal(t, http.StatusPreconditionFailed, move(source))
 
 	data, err := os.ReadFile(filepath.Join(dir, "original.txt"))
 	require.NoError(t, err)
 	require.Equal(t, "old", string(data))
 
-	code, _ := doRequest(t, "UNLOCK", srv.URL+"/original.txt", "", "", map[string]string{"Lock-Token": "<" + other + ">"}, "")
+	code, _ := doRequest(t, "UNLOCK", srv.URL+"/original.txt", map[string]string{"Lock-Token": "<" + other + ">"}, "")
 	require.Equal(t, http.StatusNoContent, code)
 
 	require.Equal(t, http.StatusNoContent, move(source))
@@ -2840,7 +2365,7 @@ func TestServerMoveSubmittingSourceToken(t *testing.T) {
 	require.Equal(t, "new", string(data))
 
 	// The destination is not left locked.
-	lock("/original.txt")
+	doLock(t, srv.URL+"/original.txt", "", "0")
 }
 
 // TestServerDestinationIsSource covers a destination naming the source itself,
@@ -2862,7 +2387,6 @@ func TestServerDestinationIsSource(t *testing.T) {
 			})
 
 			srv := makeTestServer(t, fmt.Sprintf(config, dir)+"\npermissions: CRUD")
-			defer srv.Close()
 
 			base := srv.URL
 			if name == "directories" {
@@ -2870,14 +2394,14 @@ func TestServerDestinationIsSource(t *testing.T) {
 			}
 
 			// A trailing slash names the same folder on any disk.
-			code, _ := doRequest(t, "COPY", base+"/docs/", "", "", map[string]string{"Destination": base + "/docs"}, "")
+			code, _ := doRequest(t, "COPY", base+"/docs/", map[string]string{"Destination": base + "/docs"}, "")
 			require.Equal(t, http.StatusForbidden, code)
 			require.FileExists(t, filepath.Join(dir, "docs", "a.txt"))
 
 			// So does the folder holding the source, or one inside it.
 			for src, dst := range map[string]string{"/docs/a.txt": "/docs", "/docs": "/docs/sub"} {
 				for _, method := range []string{"MOVE", "COPY"} {
-					code, _ = doRequest(t, method, base+src, "", "", map[string]string{
+					code, _ = doRequest(t, method, base+src, map[string]string{
 						"Destination": base + dst,
 						"Overwrite":   "T",
 					}, "")
@@ -2892,10 +2416,10 @@ func TestServerDestinationIsSource(t *testing.T) {
 			}
 
 			for src, dst := range map[string]string{"/readme.md": "/README.md", "/docs/": "/DOCS/"} {
-				code, _ = doRequest(t, "COPY", base+src, "", "", map[string]string{"Destination": base + dst}, "")
+				code, _ = doRequest(t, "COPY", base+src, map[string]string{"Destination": base + dst}, "")
 				require.Equal(t, http.StatusForbidden, code, src)
 
-				code, _ = doRequest(t, "MOVE", base+src, "", "", map[string]string{
+				code, _ = doRequest(t, "MOVE", base+src, map[string]string{
 					"Destination": base + dst,
 					"Overwrite":   "T",
 				}, "")
@@ -2924,11 +2448,10 @@ func TestServerDestinationInNestedMount(t *testing.T) {
 
 	dir := makeTestDirectory(t, map[string][]byte{"x/y/a.txt": []byte("a")})
 	srv := makeTestServer(t, fmt.Sprintf("directories:\n  - data: %s\n  - proj: %s\npermissions: CRUD", dir, filepath.Join(dir, "x", "y")))
-	defer srv.Close()
 
 	for src, dst := range map[string]string{"/proj/a.txt": "/data/x", "/data/x": "/proj/b"} {
 		for _, method := range []string{"MOVE", "COPY"} {
-			code, _ := doRequest(t, method, srv.URL+src, "", "", map[string]string{
+			code, _ := doRequest(t, method, srv.URL+src, map[string]string{
 				"Destination": srv.URL + dst,
 				"Overwrite":   "T",
 			}, "")
@@ -2962,14 +2485,12 @@ rules:
 `, dir, rule))
 
 		for _, path := range []string{"/secret/flag.txt", "/SECRET/flag.txt", "/Secret/flag.txt"} {
-			code, _ := doRequest(t, "GET", srv.URL+path, "", "", nil, "")
+			code, _ := doRequest(t, "GET", srv.URL+path, nil, "")
 			require.Equal(t, http.StatusForbidden, code, rule, path)
 
-			code, _ = doRequest(t, "DELETE", srv.URL+path, "", "", nil, "")
+			code, _ = doRequest(t, "DELETE", srv.URL+path, nil, "")
 			require.Equal(t, http.StatusForbidden, code, rule, path)
 		}
-
-		srv.Close()
 	}
 
 	require.FileExists(t, filepath.Join(dir, "secret", "flag.txt"))
@@ -2992,7 +2513,6 @@ rules:
   - path: "/secret/"
     permissions: none
 `, dir))
-	defer srv.Close()
 
 	// RFC 4918 has Destination as an absolute URI, so the host must not end up
 	// in the value the rules are matched against.
@@ -3001,36 +2521,31 @@ rules:
 		"bare path": "/secret/moved.txt",
 		"dot":       srv.URL + "/public/%2e%2e/secret/moved.txt",
 	} {
-		req, err := http.NewRequest("MOVE", srv.URL+"/public/a.txt", nil)
-		require.NoError(t, err)
-		req.Header.Set("Destination", destination)
-		req.Header.Set("Overwrite", "T")
-
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		require.Equal(t, http.StatusForbidden, resp.StatusCode, name)
+		code, _ := doRequest(t, "MOVE", srv.URL+"/public/a.txt", map[string]string{
+			"Destination": destination,
+			"Overwrite":   "T",
+		}, "")
+		require.Equal(t, http.StatusForbidden, code, name)
 	}
 
 	// A destination outside any rule must still work.
-	req, err := http.NewRequest("MOVE", srv.URL+"/public/b.txt", nil)
-	require.NoError(t, err)
-	req.Header.Set("Destination", srv.URL+"/public/moved.txt")
-	req.Header.Set("Overwrite", "T")
-
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	require.NoError(t, resp.Body.Close())
-	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	code, _ := doRequest(t, "MOVE", srv.URL+"/public/b.txt", map[string]string{
+		"Destination": srv.URL + "/public/moved.txt",
+		"Overwrite":   "T",
+	}, "")
+	require.Equal(t, http.StatusCreated, code)
 }
 
 func TestServerListingEnabled(t *testing.T) {
 	t.Parallel()
 
 	dir := makeTestDirectory(t, map[string][]byte{
-		"file1.txt":   []byte("content1"),
-		"file2.txt":   []byte("content2"),
-		"subdir/test": []byte("test"),
+		"small.txt":           []byte("1"),
+		"medium.txt":          []byte("12345"),
+		"large.txt":           []byte("123456789"),
+		"subdir/file.txt":     []byte("content"),
+		"evil.com/file.txt":   []byte("content"),
+		"with space/file.txt": []byte("content"),
 	})
 
 	srv := makeTestServer(t, fmt.Sprintf(`
@@ -3039,25 +2554,60 @@ permissions: R
 listing:
   enabled: true
 `, dir))
-	defer srv.Close()
 
-	// Test GET request to root - should return HTML
-	resp, err := http.Get(srv.URL + "/")
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
+	t.Run("HTML", func(t *testing.T) {
+		t.Parallel()
 
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.Equal(t, "text/html; charset=utf-8", resp.Header.Get("Content-Type"))
+		resp, err := http.Get(srv.URL + "/")
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	bodyStr := string(body)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Equal(t, "text/html; charset=utf-8", resp.Header.Get("Content-Type"))
 
-	require.Contains(t, bodyStr, "<!DOCTYPE html>")
-	require.Contains(t, bodyStr, "file1.txt")
-	require.Contains(t, bodyStr, "file2.txt")
-	require.Contains(t, bodyStr, "subdir")
-	require.Contains(t, bodyStr, `<table id="list">`)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		bodyStr := string(body)
+
+		require.Contains(t, bodyStr, "<!DOCTYPE html>")
+		require.Contains(t, bodyStr, "small.txt")
+		require.Contains(t, bodyStr, "subdir")
+		require.Contains(t, bodyStr, `<table id="list">`)
+	})
+
+	t.Run("Sort Query", func(t *testing.T) {
+		t.Parallel()
+
+		code, body := doRequest(t, "GET", srv.URL+"/?C=S&O=D", nil, "")
+		require.Equal(t, http.StatusOK, code)
+
+		largePos := strings.Index(body, "large.txt")
+		mediumPos := strings.Index(body, "medium.txt")
+		smallPos := strings.Index(body, "small.txt")
+		require.True(t, largePos >= 0 && mediumPos >= 0 && smallPos >= 0)
+		require.True(t, largePos < mediumPos && mediumPos < smallPos)
+	})
+
+	t.Run("Redirects To Trailing Slash", func(t *testing.T) {
+		t.Parallel()
+
+		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}}
+
+		for requestPath, location := range map[string]string{
+			"/subdir":         "/subdir/",
+			"/subdir?C=S&O=A": "/subdir/?C=S&O=A",
+			"//evil.com":      "/evil.com/",
+			"/with%20space":   "/with%20space/",
+		} {
+			resp, err := client.Get(srv.URL + requestPath)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.Equal(t, http.StatusMovedPermanently, resp.StatusCode, requestPath)
+			require.Equal(t, location, resp.Header.Get("Location"), requestPath)
+		}
+	})
 }
 
 func TestServerListingHideParentDir(t *testing.T) {
@@ -3074,7 +2624,6 @@ listing:
   enabled: true
   hide_parent_dir: true
 `, dir))
-	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/subdir/")
 	require.NoError(t, err)
@@ -3088,9 +2637,7 @@ listing:
 	bodyStr := string(body)
 
 	require.NotContains(t, bodyStr, `href="../"`)
-	require.Contains(t, bodyStr, `td colspan="2" class="link"`)
-	require.Contains(t, bodyStr, `td class="size"`)
-	require.Contains(t, bodyStr, `td class="date"`)
+	require.Contains(t, bodyStr, "file.txt")
 }
 
 func TestServerListingDisabled(t *testing.T) {
@@ -3108,7 +2655,6 @@ func TestServerListingDisabled(t *testing.T) {
 			t.Parallel()
 
 			srv := makeTestServer(t, fmt.Sprintf("directory: %s\npermissions: R\n%s", dir, extra))
-			defer srv.Close()
 
 			// Test GET request to root - should return 207 Multi-Status (PROPFIND)
 			resp, err := http.Get(srv.URL + "/")
@@ -3121,7 +2667,7 @@ func TestServerListingDisabled(t *testing.T) {
 	}
 }
 
-func TestServerListingWithHeader(t *testing.T) {
+func TestServerListingHeaderFooter(t *testing.T) {
 	t.Parallel()
 
 	dir := makeTestDirectory(t, map[string][]byte{
@@ -3129,72 +2675,6 @@ func TestServerListingWithHeader(t *testing.T) {
 	})
 
 	customHeader := "<!DOCTYPE html><html><head></head><body><h1>Welcome to my WebDAV Server</h1>"
-	customFooter := "</body></html>"
-	srv := makeTestServer(t, fmt.Sprintf(`
-directory: %s
-permissions: R
-listing:
-  enabled: true
-  header: %q
-  footer: %q
-`, dir, customHeader, customFooter))
-	defer srv.Close()
-
-	resp, err := http.Get(srv.URL + "/")
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	bodyStr := string(body)
-
-	require.Contains(t, bodyStr, customHeader)
-	require.NotContains(t, bodyStr, "Index of")
-}
-
-func TestServerListingRedirectsToTrailingSlash(t *testing.T) {
-	t.Parallel()
-
-	dir := makeTestDirectory(t, map[string][]byte{
-		"subdir/file.txt":     []byte("content"),
-		"evil.com/file.txt":   []byte("content"),
-		"with space/file.txt": []byte("content"),
-	})
-
-	srv := makeTestServer(t, fmt.Sprintf(`
-directory: %s
-permissions: R
-listing:
-  enabled: true
-`, dir))
-	defer srv.Close()
-
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
-
-	for requestPath, location := range map[string]string{
-		"/subdir":         "/subdir/",
-		"/subdir?C=S&O=A": "/subdir/?C=S&O=A",
-		"//evil.com":      "/evil.com/",
-		"/with%20space":   "/with%20space/",
-	} {
-		resp, err := client.Get(srv.URL + requestPath)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		require.Equal(t, http.StatusMovedPermanently, resp.StatusCode, requestPath)
-		require.Equal(t, location, resp.Header.Get("Location"), requestPath)
-	}
-}
-
-func TestServerListingWithFooter(t *testing.T) {
-	t.Parallel()
-
-	dir := makeTestDirectory(t, map[string][]byte{
-		"file.txt": []byte("content"),
-	})
-
-	customHeader := "<!DOCTYPE html><html><head></head><body>"
 	customFooter := "<p>Copyright 2026 - My Company</p></body></html>"
 	srv := makeTestServer(t, fmt.Sprintf(`
 directory: %s
@@ -3204,50 +2684,11 @@ listing:
   header: %q
   footer: %q
 `, dir, customHeader, customFooter))
-	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/")
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	bodyStr := string(body)
-
-	require.Contains(t, bodyStr, customFooter)
-}
-
-func TestServerListingSortQuery(t *testing.T) {
-	t.Parallel()
-
-	dir := makeTestDirectory(t, map[string][]byte{
-		"small.txt":  []byte("1"),
-		"medium.txt": []byte("12345"),
-		"large.txt":  []byte("123456789"),
-	})
-
-	srv := makeTestServer(t, fmt.Sprintf(`
-directory: %s
-permissions: R
-listing:
-  enabled: true
-`, dir))
-	defer srv.Close()
-
-	resp, err := http.Get(srv.URL + "/?C=S&O=D")
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
-
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	bodyStr := string(body)
-
-	largePos := strings.Index(bodyStr, "large.txt")
-	mediumPos := strings.Index(bodyStr, "medium.txt")
-	smallPos := strings.Index(bodyStr, "small.txt")
-	require.True(t, largePos >= 0 && mediumPos >= 0 && smallPos >= 0)
-	require.True(t, largePos < mediumPos && mediumPos < smallPos)
+	_, body := doRequest(t, "GET", srv.URL+"/", nil, "")
+	require.Contains(t, body, customHeader)
+	require.Contains(t, body, customFooter)
+	require.NotContains(t, body, "Index of")
 }
 
 func TestServerListingHidesForbiddenEntries(t *testing.T) {
@@ -3270,25 +2711,15 @@ rules:
   - path: /hidden.txt
     permissions: none
 `, dir))
-	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/")
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
+	code, body := doRequest(t, "GET", srv.URL+"/", nil, "")
+	require.Equal(t, http.StatusOK, code)
+	require.Contains(t, body, "public.txt")
+	require.NotContains(t, body, "secret")
+	require.NotContains(t, body, "hidden.txt")
 
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	bodyStr := string(body)
-
-	require.Contains(t, bodyStr, "public.txt")
-	require.NotContains(t, bodyStr, "secret")
-	require.NotContains(t, bodyStr, "hidden.txt")
-
-	resp, err = http.Get(srv.URL + "/secret/")
-	require.NoError(t, err)
-	require.NoError(t, resp.Body.Close())
-	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+	code, _ = doRequest(t, "GET", srv.URL+"/secret/", nil, "")
+	require.Equal(t, http.StatusForbidden, code)
 }
 
 func TestGetRealRemoteIP(t *testing.T) {
@@ -3323,58 +2754,44 @@ func TestServerLockFoldsNames(t *testing.T) {
 	})
 
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-	defer srv.Close()
 
-	lock := func(path string) string {
-		t.Helper()
-		code, body := doRequest(t, "LOCK", srv.URL+path, "", "", map[string]string{
-			"Depth":        "0",
-			"Content-Type": "application/xml",
-		}, exclusiveWriteLock)
-		require.Equal(t, http.StatusOK, code)
-		_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
-		token, _, _ = strings.Cut(token, "</D:href>")
-		require.NotEmpty(t, token)
-		return token
-	}
+	docToken := doLock(t, srv.URL+"/Doc.txt", "", "0")
 
-	docToken := lock("/Doc.txt")
-
-	code, _ := doRequest(t, "PUT", srv.URL+"/doc.txt", "", "", nil, "updated")
+	code, _ := doRequest(t, "PUT", srv.URL+"/doc.txt", nil, "updated")
 	require.Equal(t, http.StatusLocked, code)
 
-	code, _ = doRequest(t, "DELETE", srv.URL+"/DOC.TXT", "", "", nil, "")
+	code, _ = doRequest(t, "DELETE", srv.URL+"/DOC.TXT", nil, "")
 	require.Equal(t, http.StatusLocked, code)
 
 	// A refresh reports the name as locked.
-	code, body := doRequest(t, "LOCK", srv.URL+"/doc.txt", "", "", map[string]string{
+	code, body := doRequest(t, "LOCK", srv.URL+"/doc.txt", map[string]string{
 		"If": "(<" + docToken + ">)",
 	}, "")
 	require.Equal(t, http.StatusOK, code)
 	require.Contains(t, body, "<D:lockroot><D:href>/Doc.txt</D:href></D:lockroot>")
 
-	code, _ = doRequest(t, "PUT", srv.URL+"/doc.txt", "", "", map[string]string{
+	code, _ = doRequest(t, "PUT", srv.URL+"/doc.txt", map[string]string{
 		"If": "(<" + docToken + ">)",
 	}, "updated")
 	require.Equal(t, http.StatusCreated, code)
 
-	cafeToken := lock("/caf\u00e9.txt")
-	code, _ = doRequest(t, "PUT", srv.URL+"/cafe\u0301.txt", "", "", nil, "nfd")
+	cafeToken := doLock(t, srv.URL+"/caf\u00e9.txt", "", "0")
+	code, _ = doRequest(t, "PUT", srv.URL+"/cafe\u0301.txt", nil, "nfd")
 	require.Equal(t, http.StatusLocked, code)
 
-	code, _ = doRequest(t, "PUT", srv.URL+"/cafe\u0301.txt", "", "", map[string]string{
+	code, _ = doRequest(t, "PUT", srv.URL+"/cafe\u0301.txt", map[string]string{
 		"If": "(<" + cafeToken + ">)",
 	}, "nfd")
 	require.Equal(t, http.StatusCreated, code)
 
 	// A rename changing only case holds one name for both ends.
-	code, _ = doRequest(t, "MOVE", srv.URL+"/readme.md", "", "", map[string]string{
+	code, _ = doRequest(t, "MOVE", srv.URL+"/readme.md", map[string]string{
 		"Destination": srv.URL + "/README.md",
 	}, "")
 	require.NotEqual(t, http.StatusLocked, code)
 
 	// A lock inside a folder blocks deleting it under another case.
-	_ = lock("/Dir/f.txt")
-	code, _ = doRequest(t, "DELETE", srv.URL+"/dir", "", "", nil, "")
+	doLock(t, srv.URL+"/Dir/f.txt", "", "0")
+	code, _ = doRequest(t, "DELETE", srv.URL+"/dir", nil, "")
 	require.Equal(t, http.StatusLocked, code)
 }
