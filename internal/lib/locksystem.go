@@ -9,7 +9,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
-	"path"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -171,42 +171,22 @@ type lockSystem struct {
 	submitted              []webdav.Condition
 }
 
-// newLockSystem returns a lockSystem for a single-directory user, resolving
-// names relative to directory.
-func newLockSystem(store *lockStore, directory, owner string) *lockSystem {
+// newLockSystem returns a lockSystem for a user, resolving names to their
+// backing paths. Lock names stay slash-separated, so descendant locks match on Windows.
+func newLockSystem(store *lockStore, p UserPermissions, owner string) *lockSystem {
 	return &lockSystem{
 		store: store,
 		owner: owner,
 		resolve: func(name string) (string, error) {
-			// Lock names share a slash-separated namespace across users, even
-			// on Windows where filepath.Join would emit backslashes and break
-			// descendant-lock matching in the underlying LockSystem. The name is
-			// cleaned as [webdav.Dir] cleans it, or dot segments climb above directory.
-			return foldPath(path.Join(filepath.ToSlash(directory), cleanName(name))), nil
-		},
-	}
-}
-
-// newMultiDirLockSystem returns a lockSystem for a multi-directory user,
-// resolving names against the real backing path of each mount.
-func newMultiDirLockSystem(store *lockStore, mounts DirectoryMounts, owner string) *lockSystem {
-	return &lockSystem{
-		store: store,
-		owner: owner,
-		resolve: func(name string) (string, error) {
-			if cleanName(name) == "/" {
+			if p.useDirectories && cleanName(name) == "/" {
 				return "/", nil
 			}
 
-			mount, rest, err := multiDir{mounts: mounts}.resolve(name)
-			if err != nil {
-				return "", err
+			name, ok := p.backingPath(name)
+			if !ok {
+				return "", os.ErrNotExist
 			}
-
-			// filePath returns an OS-native path for real file operations; the
-			// lock namespace must stay slash-separated so descendant locks match
-			// on Windows.
-			return foldPath(filepath.ToSlash(mount.filePath(rest))), nil
+			return foldPath(filepath.ToSlash(name)), nil
 		},
 	}
 }

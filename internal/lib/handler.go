@@ -119,9 +119,14 @@ func newHandlerUser(u User, c *Config, ls *lockStore, logFunc func(*http.Request
 	fs := permissionsFS{fs: buildFileSystem(u.UserPermissions, c.NoSniff), perms: u.UserPermissions}
 
 	return &handlerUser{
-		User:    u,
-		handler: buildWebdavHandler(u, fs, c.Prefix, ls, logFunc),
-		fs:      fs,
+		User: u,
+		handler: webdav.Handler{
+			Prefix:     c.Prefix,
+			Logger:     logFunc,
+			FileSystem: fs,
+			LockSystem: newLockSystem(ls, u.UserPermissions, u.Username),
+		},
+		fs: fs,
 	}
 }
 
@@ -140,23 +145,6 @@ func buildFileSystem(p UserPermissions, noSniff bool) webdav.FileSystem {
 		Dir:     webdav.Dir(p.Directory),
 		noSniff: noSniff,
 	}
-}
-
-// buildWebdavHandler creates the [webdav.Handler] for a user.
-func buildWebdavHandler(u User, fs permissionsFS, prefix string, ls *lockStore, logFunc func(*http.Request, error)) webdav.Handler {
-	h := webdav.Handler{
-		Prefix:     prefix,
-		Logger:     logFunc,
-		FileSystem: fs,
-	}
-
-	if u.useDirectories {
-		h.LockSystem = newMultiDirLockSystem(ls, u.Directories, u.Username)
-	} else {
-		h.LockSystem = newLockSystem(ls, u.Directory, u.Username)
-	}
-
-	return h
 }
 
 // ServeHTTP determines if the request is for this plugin, and if all prerequisites are met.
@@ -430,9 +418,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	handler := user.handler
-	if ls, ok := handler.LockSystem.(*lockSystem); ok {
-		handler.LockSystem = ls.forRequest(r, req)
-	}
+	handler.LockSystem = handler.LockSystem.(*lockSystem).forRequest(r, req)
 
 	if r.Method == "PATCH" || (r.Method == "PUT" && r.Header.Get("Content-Range") != "") {
 		user.handlePartialUpdate(w, r, req.path, handler.LockSystem)
