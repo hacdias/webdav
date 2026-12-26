@@ -97,7 +97,6 @@ func TestServerCORSConditionalPut(t *testing.T) {
 	dir := makeTestDirectory(t, map[string][]byte{"a.txt": []byte("a")})
 
 	srv := makeTestServer(t, fmt.Sprintf("directory: %s\ncors:\n  enabled: true\n  allowed_origins: ['https://a.example']", dir))
-	defer srv.Close()
 
 	req, err := http.NewRequest(http.MethodOptions, srv.URL+"/a.txt", nil)
 	require.NoError(t, err)
@@ -128,7 +127,6 @@ cors:
   enabled: true
   allowed_origins: ['*']
   allow_private_network: true`)
-	defer srv.Close()
 
 	req, err := http.NewRequest(http.MethodOptions, srv.URL, nil)
 	require.NoError(t, err)
@@ -169,7 +167,6 @@ users:
   - username: basic
     password: '{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C'
 `, dir, tc.prefix))
-			defer srv.Close()
 
 			req, err := http.NewRequest(tc.method, srv.URL+tc.path, nil)
 			require.NoError(t, err)
@@ -190,7 +187,6 @@ func TestServerPartialUpdateOptions(t *testing.T) {
 		"foo.txt": []byte("hello world"),
 	})
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-	defer srv.Close()
 
 	req, err := http.NewRequest(http.MethodOptions, srv.URL+"/foo.txt", nil)
 	require.NoError(t, err)
@@ -247,7 +243,6 @@ func TestServerPatchPartialUpdate(t *testing.T) {
 				"foo.txt": []byte(tc.initialData),
 			})
 			srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-			defer srv.Close()
 
 			req, err := http.NewRequest("PATCH", srv.URL+"/foo.txt", strings.NewReader(tc.body))
 			require.NoError(t, err)
@@ -270,7 +265,6 @@ func TestServerPatchPartialUpdateCreatesSparseFile(t *testing.T) {
 
 	dir := makeTestDirectory(t, nil)
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-	defer srv.Close()
 
 	req, err := http.NewRequest("PATCH", srv.URL+"/new.bin", strings.NewReader("x"))
 	require.NoError(t, err)
@@ -293,7 +287,6 @@ func TestServerPutContentRangePartialUpdate(t *testing.T) {
 		"foo.txt": []byte("hello world"),
 	})
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-	defer srv.Close()
 
 	req, err := http.NewRequest(http.MethodPut, srv.URL+"/foo.txt", strings.NewReader("DAV"))
 	require.NoError(t, err)
@@ -314,7 +307,6 @@ func TestServerInterruptedPut(t *testing.T) {
 
 	dir := makeTestDirectory(t, map[string][]byte{"foo.txt": []byte("original contents")})
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-	defer srv.Close()
 
 	addr := srv.Listener.Addr().(*net.TCPAddr)
 	conn, err := net.DialTCP("tcp", nil, addr)
@@ -354,7 +346,6 @@ func TestServerPutTargetCreatedElsewhere(t *testing.T) {
 
 			dir := makeTestDirectory(t, map[string][]byte{})
 			srv := makeTestServer(t, "directory: "+dir+"\npermissions: "+tc.permissions)
-			defer srv.Close()
 
 			create := func() {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("theirs"), 0o644))
@@ -400,7 +391,6 @@ func TestServerPutPreconditions(t *testing.T) {
 	dir := makeTestDirectory(t, map[string][]byte{"a.txt": []byte("old")})
 
 	srv := makeTestServer(t, fmt.Sprintf("directory: %s\npermissions: CRUD", dir))
-	defer srv.Close()
 
 	put := func(path string, headers map[string]string) int {
 		code, _ := doRequest(t, "PUT", srv.URL+path, "", "", headers, "new")
@@ -428,7 +418,6 @@ func TestServerPartialUpdateHidesTempPath(t *testing.T) {
 	dir := makeTestDirectory(t, map[string][]byte{"a.txt": []byte("a")})
 
 	srv := makeTestServer(t, fmt.Sprintf("directory: %s\npermissions: CRUD", dir))
-	defer srv.Close()
 
 	missing := filepath.Join(t.TempDir(), "missing")
 	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
@@ -449,7 +438,6 @@ func TestServerPartialUpdateHidesPaths(t *testing.T) {
 	dir := makeTestDirectory(t, map[string][]byte{})
 
 	srv := makeTestServer(t, fmt.Sprintf("directory: %s\npermissions: CRUD", dir))
-	defer srv.Close()
 
 	code, body := doRequest(t, "PATCH", srv.URL+"/missing/file", "", "", map[string]string{
 		"Content-Type":   "application/x-sabredav-partialupdate",
@@ -523,7 +511,6 @@ func TestServerPartialUpdateErrors(t *testing.T) {
 				"foo.txt": []byte("hello world"),
 			})
 			srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-			defer srv.Close()
 
 			var body io.Reader = strings.NewReader(tc.body)
 			if tc.contentLength < 0 {
@@ -624,7 +611,6 @@ func TestServerPartialUpdateETagPreconditions(t *testing.T) {
 				"foo.txt": []byte("hello world"),
 			})
 			srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-			defer srv.Close()
 
 			req, err := http.NewRequest(http.MethodHead, srv.URL+"/foo.txt", nil)
 			require.NoError(t, err)
@@ -692,7 +678,6 @@ func TestServerPartialUpdateHonorsLocks(t *testing.T) {
 				"foo.txt": []byte("hello world"),
 			})
 			srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-			defer srv.Close()
 
 			req, err := http.NewRequest("LOCK", srv.URL+tc.lockPath, strings.NewReader(createLockBody))
 			require.NoError(t, err)
@@ -763,7 +748,6 @@ func TestServerSandboxesFiles(t *testing.T) {
 		"page.html": []byte("<script>fetch('/')</script>"),
 	})
 	srv := makeTestServer(t, "directory: "+dir)
-	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/page.html")
 	require.NoError(t, err)
@@ -1224,7 +1208,6 @@ directories:
   - alpha: %s
   - beta: %s
 `, filepath.Join(root, "alpha"), filepath.Join(root, "beta")))
-	defer srv.Close()
 
 	move := func(source, destination string) int {
 		req, err := http.NewRequest("MOVE", srv.URL+source, nil)
@@ -1375,7 +1358,6 @@ rules:
   - path: "/secret/"
     permissions: none
 `, dir))
-		t.Cleanup(srv.Close)
 		return srv, dir
 	}
 
@@ -1433,7 +1415,6 @@ rules:
   - regex: "^/secret/"
     permissions: none
 `, dir))
-		defer srv.Close()
 
 		require.Equal(t, http.StatusForbidden, do(t, "GET", srv.URL+"/secret/flag.txt", nil))
 		require.Equal(t, http.StatusForbidden, do(t, "GET", srv.URL+"/public/%2e%2e/secret/flag.txt", nil))
@@ -1456,7 +1437,6 @@ rules:
   - path: "/beta/"
     permissions: none
 `, alpha, beta))
-		defer srv.Close()
 
 		require.Equal(t, http.StatusForbidden, do(t, "GET", srv.URL+"/beta/b.txt", nil))
 		require.Equal(t, http.StatusForbidden, do(t, "GET", srv.URL+"/alpha/%2e%2e/beta/b.txt", nil))
@@ -1507,7 +1487,6 @@ rules:
   - path: "/supersecret/"
     permissions: none
 `, dir))
-	defer srv.Close()
 
 	// Each names supersecret or a file in it, which the rule must not miss.
 	aliases := []string{
@@ -1565,7 +1544,6 @@ rules:
   - path: "/c/"
     permissions: none
 `, dir))
-	defer srv.Close()
 
 	// A rule written "/c/" must also cover the collection named without the
 	// trailing slash, otherwise the denied directory can be listed or deleted.
@@ -1589,7 +1567,6 @@ rules:
   - path: "/pub/"
     permissions: CRUD
 `, grantDir))
-	defer grantSrv.Close()
 
 	require.Equal(t, http.StatusNoContent, do(t, "DELETE", grantSrv.URL+"/pub/x.txt"))
 	require.Equal(t, http.StatusForbidden, do(t, "DELETE", grantSrv.URL+"/pub"))
@@ -1616,7 +1593,6 @@ rules:
   - regex: '\.env$'
     permissions: none
 `, dir))
-	defer srv.Close()
 
 	for _, path := range []string{"/project/.env", "/project/.env/", "/project/.env/."} {
 		for _, method := range []string{"GET", "PUT", "DELETE"} {
@@ -1738,7 +1714,6 @@ users:
 			})
 
 			srv := makeTestServer(t, fmt.Sprintf("directory: %s\n%s\n", dir, tc.config))
-			defer srv.Close()
 
 			do := func(method, path string, headers map[string]string) int {
 				t.Helper()
@@ -1771,7 +1746,6 @@ func TestServerNoSniffGet(t *testing.T) {
 
 	get := func(noSniff bool, name string) http.Header {
 		srv := makeTestServer(t, fmt.Sprintf("directory: %s\nno_sniff: %t", dir, noSniff))
-		defer srv.Close()
 
 		resp, err := http.Get(srv.URL + "/" + name)
 		require.NoError(t, err)
@@ -1794,7 +1768,6 @@ func TestServerXMLBodyLimit(t *testing.T) {
 	dir := makeTestDirectory(t, map[string][]byte{"a.txt": []byte("a")})
 
 	srv := makeTestServer(t, fmt.Sprintf("directory: %s\npermissions: CRUD", dir))
-	defer srv.Close()
 
 	propfind := func(props int) int {
 		body := `<D:propfind xmlns:D="DAV:"><D:prop>` + strings.Repeat("<D:x/>", props) + `</D:prop></D:propfind>`
@@ -1812,7 +1785,6 @@ func TestServerLockTimeoutCapped(t *testing.T) {
 	dir := makeTestDirectory(t, map[string][]byte{"0.txt": nil, "1.txt": nil, "2.txt": nil, "3.txt": nil, "4.txt": nil, "5.txt": nil})
 
 	srv := makeTestServer(t, fmt.Sprintf("directory: %s\npermissions: CRUD", dir))
-	defer srv.Close()
 
 	for i, tc := range []struct{ timeout, want string }{
 		{"", "Second-3600"},
@@ -1839,7 +1811,6 @@ func TestServerPropfindFiniteDepth(t *testing.T) {
 	dir := makeTestDirectory(t, map[string][]byte{"sub/file.txt": []byte("file")})
 
 	srv := makeTestServer(t, "directory: "+dir)
-	defer srv.Close()
 
 	for _, headers := range []map[string]string{nil, {"Depth": "infinity"}, {"Depth": "INFINITY"}} {
 		code, body := doRequest(t, "PROPFIND", srv.URL+"/sub", "", "", headers, "")
@@ -1871,7 +1842,6 @@ rules:
   - path: "/data/sub/"
     permissions: CRUD
 `, dir))
-	defer srv.Close()
 
 	code, _ := doRequest(t, "PROPFIND", srv.URL+"/data/sub", "", "", map[string]string{"Depth": "1"}, "")
 	require.Equal(t, http.StatusMultiStatus, code)
@@ -1895,7 +1865,6 @@ rules:
   - path: "/secret/flag.txt"
     permissions: none
 `, dir))
-	defer srv.Close()
 
 	// Control: the rule holds when the request names the denied path.
 	code, _ := doRequest(t, "GET", srv.URL+"/secret/flag.txt", "", "", nil, "")
@@ -1965,7 +1934,6 @@ rules:
   - path: "/alpha/secret/flag.txt"
     permissions: none
 `, dirA, dirB))
-	defer srv.Close()
 
 	code, _ := doRequest(t, "COPY", srv.URL+"/alpha/secret", "", "", map[string]string{"Destination": srv.URL + "/beta/stolen", "Depth": "infinity"}, "")
 	require.Equal(t, http.StatusCreated, code)
@@ -2001,7 +1969,6 @@ rules:
   - path: "/shared/protected/"
     permissions: R
 `, dir))
-	defer srv.Close()
 
 	confidential := filepath.Join(dir, "shared", "protected", "confidential.txt")
 
@@ -2049,7 +2016,6 @@ rules:
   - path: "/alpha/shared/protected/"
     permissions: R
 `, dirA, dirB))
-	defer srv.Close()
 
 	code, _ := doRequest(t, "MOVE", srv.URL+"/beta/empty/", "", "", map[string]string{
 		"Destination": srv.URL + "/alpha/shared/",
@@ -2087,7 +2053,6 @@ rules:
   - regex: '\.env$'
     permissions: none
 `, dir))
-	defer srv.Close()
 
 	// Control: the rule holds when the request names the path.
 	code, _ := doRequest(t, "PUT", srv.URL+"/www/shell.php", "", "", nil, "<?php")
@@ -2126,7 +2091,6 @@ func TestServerDestinationOverwriteRequiresCreate(t *testing.T) {
 	})
 
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: RUD\n")
-	defer srv.Close()
 
 	for _, method := range []string{"COPY", "MOVE"} {
 		code, _ := doRequest(t, method, srv.URL+"/src/", "", "", map[string]string{
@@ -2163,7 +2127,6 @@ rules:
   - regex: '^/www/.*\.php$'
     permissions: R
 `, dir))
-	defer srv.Close()
 
 	code, _ := doRequest(t, "COPY", srv.URL+"/stage/", "", "", map[string]string{
 		"Destination": srv.URL + "/www/new/",
@@ -2201,7 +2164,6 @@ rules:
   - path: "/shared/keep/"
     permissions: CRU
 `, dir))
-	defer srv.Close()
 
 	// The rule governs the destination collection itself.
 	code, _ := doRequest(t, "MOVE", srv.URL+"/empty/", "", "", map[string]string{
@@ -2243,7 +2205,6 @@ rules:
   - path: "/updatable/doc.txt"
     permissions: RU
 `, dir))
-	defer srv.Close()
 
 	// No rule withholds D anywhere under the destination.
 	code, _ := doRequest(t, "MOVE", srv.URL+"/empty/", "", "", map[string]string{
@@ -2286,7 +2247,6 @@ users:
     password: '{bcrypt}$2a$04$XjPtun9EzAuqQV78EZu3NudWUUEO/l.VD94msbNAwZlC54.YEI4lm'
     permissions: CRUD
 `, dir))
-	defer srv.Close()
 
 	lock := func(username, path string) int {
 		t.Helper()
@@ -2320,7 +2280,6 @@ func TestServerLockTokenMustCoverPath(t *testing.T) {
 	})
 
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-	defer srv.Close()
 
 	code, body := doRequest(t, "LOCK", srv.URL+"/a.txt", "", "", map[string]string{"Depth": "0"}, exclusiveWriteLock)
 	require.Equal(t, http.StatusOK, code)
@@ -2350,7 +2309,6 @@ func TestServerFolderOperationsRespectDescendantLocks(t *testing.T) {
 	})
 
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-	defer srv.Close()
 
 	lock := func(path, depth string) string {
 		t.Helper()
@@ -2452,7 +2410,6 @@ func TestServerIfTokensAcrossLists(t *testing.T) {
 	})
 
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-	defer srv.Close()
 
 	// Returns a tagged list submitting the token of a new lock on path.
 	lock := func(path string) string {
@@ -2492,7 +2449,6 @@ func TestServerIfHeaderTagMustCoverTarget(t *testing.T) {
 	})
 
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-	defer srv.Close()
 
 	lock := func(path string) string {
 		t.Helper()
@@ -2612,7 +2568,6 @@ users:
     password: '{bcrypt}$2a$04$LH8Pc1ZiUB9Uw6SrCGlwROE1YjuXnug4CLvfuCkejfLGtrhDNo8K.'
     permissions: CRUD
 `, dir))
-	defer srv.Close()
 
 	code, body := doRequest(t, "LOCK", srv.URL+"/shared.txt", "alice", "alice", map[string]string{
 		"Depth":        "0",
@@ -2703,7 +2658,6 @@ users:
     directory: %s
     permissions: CRUD
 `, filepath.Join(dir, "alice"), filepath.Join(dir, "bob")))
-	defer srv.Close()
 
 	do := func(username, method, path string, headers map[string]string, body string) int {
 		t.Helper()
@@ -2749,7 +2703,6 @@ users:
     directory: %s
     permissions: CRUD
 `, docs, other))
-	defer srv.Close()
 
 	for _, path := range []string{"/", "/docs/.."} {
 		code, _ := doRequest(t, "LOCK", srv.URL+path, "carol", "carol", nil, exclusiveWriteLock)
@@ -2778,7 +2731,6 @@ func TestServerMoveSubmittingSourceToken(t *testing.T) {
 	})
 
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-	defer srv.Close()
 
 	lock := func(path string) string {
 		t.Helper()
@@ -2841,7 +2793,6 @@ func TestServerDestinationIsSource(t *testing.T) {
 			})
 
 			srv := makeTestServer(t, fmt.Sprintf(config, dir)+"\npermissions: CRUD")
-			defer srv.Close()
 
 			base := srv.URL
 			if name == "directories" {
@@ -2903,7 +2854,6 @@ func TestServerDestinationInNestedMount(t *testing.T) {
 
 	dir := makeTestDirectory(t, map[string][]byte{"x/y/a.txt": []byte("a")})
 	srv := makeTestServer(t, fmt.Sprintf("directories:\n  - data: %s\n  - proj: %s\npermissions: CRUD", dir, filepath.Join(dir, "x", "y")))
-	defer srv.Close()
 
 	for src, dst := range map[string]string{"/proj/a.txt": "/data/x", "/data/x": "/proj/b"} {
 		for _, method := range []string{"MOVE", "COPY"} {
@@ -2947,8 +2897,6 @@ rules:
 			code, _ = doRequest(t, "DELETE", srv.URL+path, "", "", nil, "")
 			require.Equal(t, http.StatusForbidden, code, rule, path)
 		}
-
-		srv.Close()
 	}
 
 	require.FileExists(t, filepath.Join(dir, "secret", "flag.txt"))
@@ -2971,7 +2919,6 @@ rules:
   - path: "/secret/"
     permissions: none
 `, dir))
-	defer srv.Close()
 
 	// RFC 4918 has Destination as an absolute URI, so the host must not end up
 	// in the value the rules are matched against.
@@ -3018,7 +2965,6 @@ permissions: R
 listing:
   enabled: true
 `, dir))
-	defer srv.Close()
 
 	// Test GET request to root - should return HTML
 	resp, err := http.Get(srv.URL + "/")
@@ -3053,7 +2999,6 @@ listing:
   enabled: true
   hide_parent_dir: true
 `, dir))
-	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/subdir/")
 	require.NoError(t, err)
@@ -3087,7 +3032,6 @@ func TestServerListingDisabled(t *testing.T) {
 			t.Parallel()
 
 			srv := makeTestServer(t, fmt.Sprintf("directory: %s\npermissions: R\n%s", dir, extra))
-			defer srv.Close()
 
 			// Test GET request to root - should return 207 Multi-Status (PROPFIND)
 			resp, err := http.Get(srv.URL + "/")
@@ -3117,7 +3061,6 @@ listing:
   header: %q
   footer: %q
 `, dir, customHeader, customFooter))
-	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/")
 	require.NoError(t, err)
@@ -3146,7 +3089,6 @@ permissions: R
 listing:
   enabled: true
 `, dir))
-	defer srv.Close()
 
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -3183,7 +3125,6 @@ listing:
   header: %q
   footer: %q
 `, dir, customHeader, customFooter))
-	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/")
 	require.NoError(t, err)
@@ -3211,7 +3152,6 @@ permissions: R
 listing:
   enabled: true
 `, dir))
-	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/?C=S&O=D")
 	require.NoError(t, err)
@@ -3249,7 +3189,6 @@ rules:
   - path: /hidden.txt
     permissions: none
 `, dir))
-	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/")
 	require.NoError(t, err)
@@ -3302,7 +3241,6 @@ func TestServerLockFoldsNames(t *testing.T) {
 	})
 
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
-	defer srv.Close()
 
 	lock := func(path string) string {
 		t.Helper()
