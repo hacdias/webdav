@@ -57,26 +57,6 @@ func TestConfigDefaults(t *testing.T) {
 	require.False(t, cfg.CORS.AllowPrivateNetwork)
 }
 
-func TestConfigListingHeaderFooterMustBeSetTogether(t *testing.T) {
-	t.Parallel()
-
-	writeAndParseConfigWithError(t, `
-listing:
-  header: "<html><body>"
-`, ".yml", "header and footer must both be set")
-
-	writeAndParseConfigWithError(t, `
-listing:
-  footer: "</body></html>"
-`, ".yml", "header and footer must both be set")
-
-	writeAndParseConfig(t, `
-listing:
-  header: "<html><body>"
-  footer: "</body></html>"
-`, ".yml")
-}
-
 func TestConfigListingEnvOverrides(t *testing.T) {
 	t.Setenv("WD_LISTING_HIDE_PARENT_DIR", "true")
 	t.Setenv("WD_LISTING_HEADER", "<html><body>")
@@ -277,43 +257,6 @@ path = `+strconv.Quote(dirE)+`
 		require.Equal(t, dirD, cfg.Directories[0].Path)
 		require.Equal(t, "archive", cfg.Directories[1].Name)
 		require.Equal(t, dirE, cfg.Directories[1].Path)
-	})
-
-	t.Run("Mutually Exclusive Global Directory Fields", func(t *testing.T) {
-		t.Parallel()
-
-		writeAndParseConfigWithError(t, `
-directory: /tmp
-directories:
-  - /tmp
-`, ".yml", "directory and directories cannot both be defined")
-	})
-
-	t.Run("Mutually Exclusive User Directory Fields", func(t *testing.T) {
-		t.Parallel()
-
-		writeAndParseConfigWithError(t, `
-users:
-  - username: basic
-    password: '{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C'
-    directory: /tmp
-    directories:
-      - /tmp
-`, ".yml", "cannot define both directory and directories")
-	})
-
-	t.Run("Duplicate Mount Names", func(t *testing.T) {
-		t.Parallel()
-
-		parent := t.TempDir()
-		dir := filepath.Join(parent, "dup")
-		require.NoError(t, os.Mkdir(dir, 0775))
-
-		writeAndParseConfigWithError(t, `
-directories:
-  - `+dir+`
-  - dup: /tmp
-`, ".yml", "duplicate mount name")
 	})
 
 	t.Run("Cascade Mode", func(t *testing.T) {
@@ -536,25 +479,6 @@ cors:
 }
 
 func TestConfigRules(t *testing.T) {
-	t.Run("Only Regex or Path", func(t *testing.T) {
-		content := `
-directory: /
-rules:
-  - regex: '^.+\.js$'
-    path: /public/access/`
-
-		writeAndParseConfigWithError(t, content, ".yaml", "cannot define both regex and path")
-	})
-
-	t.Run("Regex or Path Required", func(t *testing.T) {
-		content := `
-directory: /
-rules:
-  - permissions: CRUD`
-
-		writeAndParseConfigWithError(t, content, ".yaml", "must either define a path of a regex")
-	})
-
 	t.Run("Parse", func(t *testing.T) {
 		content := `
 directory: /
@@ -700,33 +624,56 @@ func TestConfigDirectoryMustExist(t *testing.T) {
 	require.NoError(t, parse("directories:\n  - "+missing))
 }
 
-func TestConfigCORSRequiresOrigins(t *testing.T) {
+func TestConfigInvalid(t *testing.T) {
 	t.Parallel()
 
-	writeAndParseConfigWithError(t, "directory: /\ncors:\n  enabled: true", ".yml", "cors.allowed_origins must be set")
-	writeAndParseConfig(t, "directory: /\ncors:\n  enabled: true\n  allowed_origins: ['*']", ".yml")
-}
-
-func TestConfigTLSRequiresPaths(t *testing.T) {
-	t.Parallel()
-
-	writeAndParseConfigWithError(t, "directory: /\ntls: true", ".yml", "Cert must be defined")
-	writeAndParseConfigWithError(t, "directory: /\ntls: true\ncert: /cert.pem", ".yml", "Key must be defined")
-}
-
-func TestConfigInvalidHSTS(t *testing.T) {
-	t.Parallel()
-
-	for _, value := range []string{"31536000", "yes"} {
-		writeAndParseConfigWithError(t, "directory: /\nhsts: "+value, ".yml", "hsts must be")
+	for _, tc := range []struct{ name, content, err string }{
+		{"listing header alone", "listing:\n  header: '<html><body>'", "header and footer must both be set"},
+		{"listing footer alone", "listing:\n  footer: '</body></html>'", "header and footer must both be set"},
+		{"directory and directories", "directory: /tmp\ndirectories:\n  - /tmp", "directory and directories cannot both be defined"},
+		{"user directory and directories", `
+users:
+  - username: basic
+    password: '{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C'
+    directory: /tmp
+    directories:
+      - /tmp`, "cannot define both directory and directories"},
+		{"duplicate mount names", "directories:\n  - " + filepath.Join(t.TempDir(), "dup") + "\n  - dup: /tmp", "duplicate mount name"},
+		{"rule with regex and path", "directory: /\nrules:\n  - regex: '^.+\\.js$'\n    path: /public/access/", "cannot define both regex and path"},
+		{"rule without regex or path", "directory: /\nrules:\n  - permissions: CRUD", "must either define a path of a regex"},
+		{"cors without origins", "directory: /\ncors:\n  enabled: true", "cors.allowed_origins must be set"},
+		{"tls without cert", "directory: /\ntls: true", "Cert must be defined"},
+		{"tls without key", "directory: /\ntls: true\ncert: /cert.pem", "Key must be defined"},
+		{"hsts without max-age", "directory: /\nhsts: 31536000", "hsts must be"},
+		{"hsts word", "directory: /\nhsts: yes", "hsts must be"},
+		{"unknown key", "user:\n  - username: admin\n    password: '{bcrypt}$2a$04$kzmQjPdPRYQ3i.UuJ1UaReSy8FpNxH3UherO0/1BS34jASDnEuRrq'\n", "invalid keys: user"},
+		{"unknown nested key", "cors:\n  allowedHosts: ['*']\n", "invalid keys: allowedhosts"},
+		{"malformed bcrypt hash", `
+directory: /
+users:
+  - username: basic
+    password: "{bcrypt}$2y$10$abc"`, `invalid user "basic"`},
+		{"plaintext password", `
+directory: /
+users:
+  - username: basic
+    password: basic`, "password must be a {bcrypt} hash"},
+		{"duplicate usernames", `
+users:
+  - username: alice
+    password: '{bcrypt}$2a$04$d/5FRlqlwoc7oEZmBlBQbe0VhNI.BLxnLavze2SF7n6N8Y.cbbrUa'
+  - username: alice
+    password: '{bcrypt}$2a$04$yEeS31ydoNqr2dB6Cid6Uut1wi2xII86Gx6xDlBVe2A/uh5g2hVOu'`, `duplicate username "alice"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			writeAndParseConfigWithError(t, tc.content, ".yml", tc.err)
+		})
 	}
 }
 
 func TestConfigUnknownKeys(t *testing.T) {
 	t.Parallel()
-
-	writeAndParseConfigWithError(t, "user:\n  - username: admin\n    password: '{bcrypt}$2a$04$kzmQjPdPRYQ3i.UuJ1UaReSy8FpNxH3UherO0/1BS34jASDnEuRrq'\n", ".yml", "invalid keys: user")
-	writeAndParseConfigWithError(t, "cors:\n  allowedHosts: ['*']\n", ".yml", "invalid keys: allowedhosts")
 
 	flags := pflag.NewFlagSet("webdav", pflag.ContinueOnError)
 	flags.String("config", "", "")
@@ -737,28 +684,6 @@ func TestConfigUnknownKeys(t *testing.T) {
 	cfg, err := ParseConfig(writeConfig(t, "", ".yml"), flags)
 	require.NoError(t, err)
 	require.Equal(t, 8080, cfg.Port)
-}
-
-func TestConfigMalformedBcryptHash(t *testing.T) {
-	t.Parallel()
-
-	writeAndParseConfigWithError(t, `
-directory: /
-users:
-  - username: basic
-    password: "{bcrypt}$2y$10$abc"
-`, ".yml", `invalid user "basic"`)
-}
-
-func TestConfigPlaintextPassword(t *testing.T) {
-	t.Parallel()
-
-	writeAndParseConfigWithError(t, `
-directory: /
-users:
-  - username: basic
-    password: basic
-`, ".yml", "password must be a {bcrypt} hash")
 }
 
 func TestConfigParseUserPasswordEnvironment(t *testing.T) {
@@ -789,18 +714,6 @@ users:
 }
 
 func TestConfigDuplicateUsernames(t *testing.T) {
-	t.Run("Literal", func(t *testing.T) {
-		t.Parallel()
-
-		writeAndParseConfigWithError(t, `
-users:
-  - username: alice
-    password: '{bcrypt}$2a$04$d/5FRlqlwoc7oEZmBlBQbe0VhNI.BLxnLavze2SF7n6N8Y.cbbrUa'
-  - username: alice
-    password: '{bcrypt}$2a$04$yEeS31ydoNqr2dB6Cid6Uut1wi2xII86Gx6xDlBVe2A/uh5g2hVOu'
-`, ".yml", `duplicate username "alice"`)
-	})
-
 	t.Run("Environment", func(t *testing.T) {
 		t.Setenv("COLLIDE_USERNAME", "alice")
 
