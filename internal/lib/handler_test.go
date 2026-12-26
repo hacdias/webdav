@@ -855,20 +855,25 @@ users:
 func TestServerRulesRestrictive(t *testing.T) {
 	t.Parallel()
 
-	dir := makeTestDirectory(t, map[string][]byte{
-		"foo.txt":   []byte("foo"),
-		"bar.js":    []byte("foo js"),
-		"a/foo.js":  []byte("foo js"),
-		"a/foo.txt": []byte("foo txt"),
-		"b/foo.txt": []byte("foo b"),
-		"c/a.txt":   []byte("b"),
-		"c/b.txt":   []byte("b"),
-		"c/c.txt":   []byte("b"),
-	})
+	for name, prefix := range map[string]string{"Root": "", "Prefix": "/prefix"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	srv := makeTestServer(t, fmt.Sprintf(`
+			dir := makeTestDirectory(t, map[string][]byte{
+				"foo.txt":   []byte("foo"),
+				"bar.js":    []byte("foo js"),
+				"a/foo.js":  []byte("foo js"),
+				"a/foo.txt": []byte("foo txt"),
+				"b/foo.txt": []byte("foo b"),
+				"c/a.txt":   []byte("b"),
+				"c/b.txt":   []byte("b"),
+				"c/c.txt":   []byte("b"),
+			})
+
+			srv := makeTestServer(t, fmt.Sprintf(`
 directory: %s
 permissions: CRUD
+prefix: "%s"
 
 users:
   - username: basic
@@ -882,59 +887,61 @@ users:
       permissions: none
     - path: "/c/"
       permissions: none
-`, dir))
+`, dir, prefix))
 
-	client := gowebdav.NewClient(srv.URL, "basic", "basic")
+			client := gowebdav.NewClient(srv.URL+prefix, "basic", "basic")
 
-	// A rule denying a path also hides it from the collection containing it.
-	files, err := client.ReadDir("/")
-	require.NoError(t, err)
-	require.Len(t, files, 4)
-	for _, f := range files {
-		require.NotEqual(t, "c", f.Name())
+			// A rule denying a path also hides it from the collection containing it.
+			files, err := client.ReadDir("/")
+			require.NoError(t, err)
+			require.Len(t, files, 4)
+			for _, f := range files {
+				require.NotEqual(t, "c", f.Name())
+			}
+
+			err = client.Write("/foo.txt", []byte("new"), 0666)
+			require.NoError(t, err)
+
+			err = client.Write("/new.txt", []byte("new"), 0666)
+			require.NoError(t, err)
+
+			err = client.Copy("/bar.js", "/b/bar.js", false)
+			require.ErrorContains(t, err, "403")
+
+			err = client.Copy("/bar.js", "/bar.jsx", false)
+			require.NoError(t, err)
+
+			err = client.Copy("/b/foo.txt", "/foo1.txt", false)
+			require.NoError(t, err)
+
+			err = client.Rename("/b/foo.txt", "/foo2.txt", false)
+			require.ErrorContains(t, err, "403")
+
+			_, err = client.Read("/a/foo.txt")
+			require.ErrorContains(t, err, "403")
+
+			err = client.Write("/a/foo.js", []byte("new"), 0666)
+			require.ErrorContains(t, err, "403")
+
+			err = client.Write("/b/foo.txt", []byte("new"), 0666)
+			require.ErrorContains(t, err, "403")
+
+			_, err = client.ReadDir("/c")
+			require.ErrorContains(t, err, "403")
+
+			_, err = client.Read("/c/a.txt")
+			require.ErrorContains(t, err, "403")
+
+			err = client.Write("/c/b.txt", []byte("new"), 0666)
+			require.ErrorContains(t, err, "403")
+
+			err = client.MkdirAll("/d/foo/bar", 0666)
+			require.NoError(t, err)
+
+			err = client.Write("/d/foo/bar/test.txt", []byte("test"), 0666)
+			require.NoError(t, err)
+		})
 	}
-
-	err = client.Write("/foo.txt", []byte("new"), 0666)
-	require.NoError(t, err)
-
-	err = client.Write("/new.txt", []byte("new"), 0666)
-	require.NoError(t, err)
-
-	err = client.Copy("/bar.js", "/b/bar.js", false)
-	require.ErrorContains(t, err, "403")
-
-	err = client.Copy("/bar.js", "/bar.jsx", false)
-	require.NoError(t, err)
-
-	err = client.Copy("/b/foo.txt", "/foo1.txt", false)
-	require.NoError(t, err)
-
-	err = client.Rename("/b/foo.txt", "/foo2.txt", false)
-	require.ErrorContains(t, err, "403")
-
-	_, err = client.Read("/a/foo.txt")
-	require.ErrorContains(t, err, "403")
-
-	err = client.Write("/a/foo.js", []byte("new"), 0666)
-	require.ErrorContains(t, err, "403")
-
-	err = client.Write("/b/foo.txt", []byte("new"), 0666)
-	require.ErrorContains(t, err, "403")
-
-	_, err = client.ReadDir("/c")
-	require.ErrorContains(t, err, "403")
-
-	_, err = client.Read("/c/a.txt")
-	require.ErrorContains(t, err, "403")
-
-	err = client.Write("/c/b.txt", []byte("new"), 0666)
-	require.ErrorContains(t, err, "403")
-
-	err = client.MkdirAll("/d/foo/bar", 0666)
-	require.NoError(t, err)
-
-	err = client.Write("/d/foo/bar/test.txt", []byte("test"), 0666)
-	require.NoError(t, err)
 }
 
 func TestServerRulesAdditive(t *testing.T) {
@@ -980,86 +987,6 @@ users:
 
 	err = client.Remove("/b/foo.txt")
 	require.NoError(t, err)
-}
-
-func TestServerRulesPrefix(t *testing.T) {
-	t.Parallel()
-
-	dir := makeTestDirectory(t, map[string][]byte{
-		"foo.txt":   []byte("foo"),
-		"bar.js":    []byte("foo js"),
-		"a/foo.js":  []byte("foo js"),
-		"a/foo.txt": []byte("foo txt"),
-		"b/foo.txt": []byte("foo b"),
-		"c/a.txt":   []byte("b"),
-		"c/b.txt":   []byte("b"),
-		"c/c.txt":   []byte("b"),
-	})
-
-	srv := makeTestServer(t, fmt.Sprintf(`
-directory: %s
-permissions: CRUD
-prefix: /prefix
-
-users:
-  - username: basic
-    password: '{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C'
-    rules:
-    - regex: "^.+.js$"
-      permissions: R
-    - path: "/b/"
-      permissions: R
-    - path: "/a/foo.txt"
-      permissions: none
-    - path: "/c/"
-      permissions: none
-`, dir))
-
-	client := gowebdav.NewClient(srv.URL, "basic", "basic")
-
-	// A rule denying a path also hides it from the collection containing it.
-	files, err := client.ReadDir("/prefix")
-	require.NoError(t, err)
-	require.Len(t, files, 4)
-	for _, f := range files {
-		require.NotEqual(t, "c", f.Name())
-	}
-
-	err = client.Write("/prefix/foo.txt", []byte("new"), 0666)
-	require.NoError(t, err)
-
-	err = client.Write("/prefix/new.txt", []byte("new"), 0666)
-	require.NoError(t, err)
-
-	err = client.Copy("/prefix/bar.js", "/prefix/b/bar.js", false)
-	require.ErrorContains(t, err, "403")
-
-	err = client.Copy("/prefix/bar.js", "/prefix/bar.jsx", false)
-	require.NoError(t, err)
-
-	err = client.Copy("/prefix/b/foo.txt", "/prefix/foo1.txt", false)
-	require.NoError(t, err)
-
-	err = client.Rename("/prefix/b/foo.txt", "/prefix/foo2.txt", false)
-	require.ErrorContains(t, err, "403")
-
-	_, err = client.Read("/prefix/a/foo.txt")
-	require.ErrorContains(t, err, "403")
-
-	err = client.Write("/prefix/a/foo.js", []byte("new"), 0666)
-	require.ErrorContains(t, err, "403")
-
-	err = client.Write("/prefix/b/foo.txt", []byte("new"), 0666)
-	require.ErrorContains(t, err, "403")
-
-	_, err = client.ReadDir("/prefix/c")
-	require.ErrorContains(t, err, "403")
-
-	_, err = client.Read("/prefix/c/a.txt")
-	require.ErrorContains(t, err, "403")
-
-	err = client.Write("/prefix/c/b.txt", []byte("new"), 0666)
-	require.ErrorContains(t, err, "403")
 }
 
 func TestServerMultiDirectories(t *testing.T) {
