@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 type Rule struct {
@@ -51,7 +53,9 @@ func (r *Rule) Matches(path string, caseInsensitive bool) bool {
 	if r.Regex != nil {
 		path = cleanName(path)
 		if caseInsensitive {
-			return r.foldRegex.MatchString(path) || r.foldRegex.MatchString(foldPath(path))
+			// Folding turns ß into ss, which a pattern written with ß only meets in NFC.
+			return r.foldRegex.MatchString(path) || r.foldRegex.MatchString(norm.NFC.String(path)) ||
+				r.foldRegex.MatchString(foldPath(path))
 		}
 
 		return r.Regex.MatchString(path)

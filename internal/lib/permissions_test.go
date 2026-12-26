@@ -29,6 +29,20 @@ func TestRuleMatchesFolding(t *testing.T) {
 
 	// A sibling merely starting with the same characters stays unaffected.
 	require.False(t, rule.Matches("/public/x.txt", true))
+
+	// APFS folds these as one name, which lower casing misses.
+	for rule, path := range map[string]string{
+		"/secret/": "/ſecret/x.txt",
+		"/Σ/":      "/ς/x.txt",
+		"/ss/":     "/ß/x.txt",
+		"/fi/":     "/ﬁ/x.txt",
+	} {
+		require.True(t, (&Rule{Path: rule}).Matches(path, true), path)
+		require.False(t, (&Rule{Path: rule}).Matches(path, false), path)
+	}
+
+	// APFS keeps İ apart from I, though it lower cases to i.
+	require.False(t, (&Rule{Path: "/i/"}).Matches("/İ/x.txt", true))
 }
 
 func TestRuleMatchesWholeSegments(t *testing.T) {
@@ -197,6 +211,11 @@ func TestRuleMatchesRegexFolding(t *testing.T) {
 		require.True(t, upper.Matches(path, true), path)
 	}
 	require.False(t, upper.Matches("/public/flag.txt", true))
+
+	// Folding turns ß into ss, which a pattern written with ß only meets in NFC.
+	sharp := &Rule{Regex: regexp.MustCompile("^/Größe/")}
+	require.NoError(t, sharp.Validate())
+	require.True(t, sharp.Matches("/Gro\u0308ße/flag.txt", true))
 }
 
 func TestRuleMatchesRegexCleanPath(t *testing.T) {

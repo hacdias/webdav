@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -15,10 +16,13 @@ import (
 // as a fallback when probing the file system fails.
 const defaultCaseInsensitiveFS = runtime.GOOS == "darwin" || runtime.GOOS == "windows"
 
-// foldPath is used to compare paths in a case-insensitive manner, normalizing
-// them to NFC and converting to lower case.
+// caseFold applies full Unicode case folding, as APFS does: ſ is s and ß is ss.
+var caseFold = cases.Fold()
+
+// foldPath is used to compare paths in a case-insensitive manner, case folding
+// them and normalizing to NFC.
 func foldPath(p string) string {
-	return norm.NFC.String(strings.ToLower(p))
+	return norm.NFC.String(caseFold.String(norm.NFD.String(p)))
 }
 
 // caseInsensitiveFS probes the file system backing dir to see if it is case
