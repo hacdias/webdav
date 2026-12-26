@@ -3,8 +3,6 @@ package lib
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
-	"io"
 	"net/http"
 	"os"
 	"path"
@@ -450,32 +448,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method == http.MethodPut && r.Body != http.NoBody {
 		// Upstream truncates the destination before reading the request body.
-		body, err := os.CreateTemp("", "webdav-put-*")
+		body, _, status, err := stageBody(r.Body)
 		if err != nil {
-			lZap.Error("could not stage PUT body", zap.Error(err))
-			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+			lZap.Info("could not stage PUT body", zap.Error(err))
+			http.Error(w, http.StatusText(status), status)
 			return
 		}
 		defer func() {
 			_ = body.Close()
 			_ = os.Remove(body.Name())
 		}()
-
-		_, err = io.Copy(body, r.Body)
-		// Writes to body fail with [os.PathError], so anything else is the client's.
-		if err != nil && !errors.As(err, new(*os.PathError)) {
-			lZap.Debug("incomplete PUT body", zap.Error(err))
-			http.Error(w, "incomplete PUT body", http.StatusBadRequest)
-			return
-		}
-		if err == nil {
-			_, err = body.Seek(0, io.SeekStart)
-		}
-		if err != nil {
-			lZap.Error("could not stage PUT body", zap.Error(err))
-			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-			return
-		}
 		r.Body = body
 
 		// The destination may have been created or removed while reading the body.
