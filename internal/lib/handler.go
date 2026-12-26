@@ -23,6 +23,7 @@ type handlerUser struct {
 	User
 	handler  webdav.Handler
 	fs       permissionsFS
+	locks    *lockSystem
 	verified atomic.Pointer[[sha256.Size]byte]
 }
 
@@ -40,6 +41,7 @@ type Handler struct {
 
 func NewHandler(c *Config) (http.Handler, error) {
 	ls := webdav.NewMemLS()
+	owners := newLockOwners()
 
 	logFunc := func(r *http.Request, err error) {
 		lZap := getRequestLogger(r, c.BehindProxy)
@@ -52,12 +54,12 @@ func NewHandler(c *Config) (http.Handler, error) {
 		behindProxy: c.BehindProxy,
 		hsts:        c.HSTS,
 		listing:     c.Listing,
-		user:        newHandlerUser(User{UserPermissions: c.UserPermissions}, c, ls, logFunc),
+		user:        newHandlerUser(User{UserPermissions: c.UserPermissions}, c, ls, owners, logFunc),
 		users:       map[string]*handlerUser{},
 	}
 
 	for _, u := range c.Users {
-		h.users[u.Username] = newHandlerUser(u, c, ls, logFunc)
+		h.users[u.Username] = newHandlerUser(u, c, ls, owners, logFunc)
 
 		if hash, ok := strings.CutPrefix(u.Password, "{bcrypt}"); ok && !c.NoPassword {
 			h.decoyHash = []byte(hash)
@@ -113,14 +115,16 @@ func NewHandler(c *Config) (http.Handler, error) {
 }
 
 // newHandlerUser prepares a user for serving, keeping the unwrapped file system
-// alongside the handler.
-func newHandlerUser(u User, c *Config, ls webdav.LockSystem, logFunc func(*http.Request, error)) *handlerUser {
+// and lock system alongside the handler.
+func newHandlerUser(u User, c *Config, ls webdav.LockSystem, owners *lockOwners, logFunc func(*http.Request, error)) *handlerUser {
 	fs := permissionsFS{fs: buildFileSystem(u.UserPermissions, c.NoSniff), perms: u.UserPermissions}
+	locks := newUserLockSystem(u.UserPermissions, ls, u.Username, owners)
 
 	return &handlerUser{
 		User:    u,
-		handler: buildWebdavHandler(u.UserPermissions, fs, c.Prefix, ls, logFunc),
+		handler: buildWebdavHandler(fs, c.Prefix, locks, logFunc),
 		fs:      fs,
+		locks:   locks,
 	}
 }
 
@@ -141,21 +145,22 @@ func buildFileSystem(p UserPermissions, noSniff bool) webdav.FileSystem {
 	}
 }
 
-// buildWebdavHandler creates the [webdav.Handler] for a set of user permissions.
-func buildWebdavHandler(p UserPermissions, fs permissionsFS, prefix string, ls webdav.LockSystem, logFunc func(*http.Request, error)) webdav.Handler {
-	h := webdav.Handler{
+// newUserLockSystem wraps the shared lock system for a user's backing directories.
+func newUserLockSystem(p UserPermissions, ls webdav.LockSystem, username string, owners *lockOwners) *lockSystem {
+	if p.useDirectories {
+		return newMultiDirLockSystem(ls, p.Directories, username, owners)
+	}
+	return newLockSystem(ls, p.Directory, username, owners)
+}
+
+// buildWebdavHandler creates the [webdav.Handler] for a user.
+func buildWebdavHandler(fs permissionsFS, prefix string, locks webdav.LockSystem, logFunc func(*http.Request, error)) webdav.Handler {
+	return webdav.Handler{
 		Prefix:     prefix,
 		Logger:     logFunc,
 		FileSystem: fs,
+		LockSystem: locks,
 	}
-
-	if p.useDirectories {
-		h.LockSystem = newMultiDirLockSystem(ls, p.Directories)
-	} else {
-		h.LockSystem = newLockSystem(ls, p.Directory)
-	}
-
-	return h
 }
 
 // ServeHTTP determines if the request is for this plugin, and if all prerequisites are met.
@@ -239,6 +244,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Upstream acts on the lock a token names wherever it is, so it must cover this path.
 	if token := lockToken(r); token != "" {
+		// Upstream answers 403 when the token belongs to another user, which the
+		// Confirm below cannot tell apart from an If list that fails.
+		if r.Method == "UNLOCK" && user.locks.foreign(token) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+
 		release, err := user.handler.LockSystem.Confirm(time.Now(), req.path, "", webdav.Condition{Token: token})
 		if err != nil {
 			// What upstream answers when no such lock exists.

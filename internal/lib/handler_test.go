@@ -1804,6 +1804,71 @@ func TestServerXMLBodyLimit(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, propfind(maxXMLBody/6+1))
 }
 
+// TestServerLockTokenOwnership covers that a lock belongs to the user who took
+// it: another user with write access can neither write through nor unlock it.
+func TestServerLockTokenOwnership(t *testing.T) {
+	t.Parallel()
+
+	const password = `{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C`
+
+	dir := makeTestDirectory(t, map[string][]byte{"foo.txt": []byte("hello world")})
+
+	srv := makeTestServer(t, fmt.Sprintf(`
+directory: %s
+permissions: CRUD
+
+users:
+  - username: alice
+    password: '%s'
+  - username: bob
+    password: '%s'
+`, dir, password, password))
+	defer srv.Close()
+
+	takeLock := func(username string) string {
+		req, err := http.NewRequest("LOCK", srv.URL+"/foo.txt", strings.NewReader(exclusiveWriteLock))
+		require.NoError(t, err)
+		req.SetBasicAuth(username, "basic")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		return strings.Trim(resp.Header.Get("Lock-Token"), "<>")
+	}
+
+	token := takeLock("alice")
+	ifToken := fmt.Sprintf("<%s/foo.txt> (<%s>)", srv.URL, token)
+
+	// Bob cannot write through Alice's lock: without the token the file is
+	// locked, ...
+	code, _ := doRequest(t, "PUT", srv.URL+"/foo.txt", "bob", "basic", nil, "changed")
+	require.Equal(t, http.StatusLocked, code)
+
+	// ... with her token the If list fails, ...
+	code, _ = doRequest(t, "PUT", srv.URL+"/foo.txt", "bob", "basic", map[string]string{"If": ifToken}, "changed")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	// ... her lock is not his to refresh, ...
+	code, _ = doRequest(t, "LOCK", srv.URL+"/foo.txt", "bob", "basic", map[string]string{"If": ifToken}, "")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+
+	// ... nor to unlock.
+	code, _ = doRequest(t, "UNLOCK", srv.URL+"/foo.txt", "bob", "basic", map[string]string{"Lock-Token": "<" + token + ">"}, "")
+	require.Equal(t, http.StatusForbidden, code)
+
+	// Alice's own flows are unaffected.
+	code, _ = doRequest(t, "PUT", srv.URL+"/foo.txt", "alice", "basic", map[string]string{"If": ifToken}, "changed")
+	require.Equal(t, http.StatusCreated, code)
+
+	code, _ = doRequest(t, "UNLOCK", srv.URL+"/foo.txt", "alice", "basic", map[string]string{"Lock-Token": "<" + token + ">"}, "")
+	require.Equal(t, http.StatusNoContent, code)
+
+	// With the lock gone, Bob writes as before.
+	code, _ = doRequest(t, "PUT", srv.URL+"/foo.txt", "bob", "basic", nil, "changed")
+	require.Equal(t, http.StatusCreated, code)
+}
+
 func TestServerLockTimeoutCapped(t *testing.T) {
 	t.Parallel()
 
@@ -2308,7 +2373,8 @@ users:
 }
 
 // TestServerLockTokenMustCoverPath checks a token cannot unlock or refresh a
-// lock outside the request path, which tokens being sequential makes easy.
+// lock outside the request path, which tokens being sequential makes easy. A
+// foreign token is refused as another user's before the path even matters.
 func TestServerLockTokenMustCoverPath(t *testing.T) {
 	t.Parallel()
 
@@ -2347,9 +2413,13 @@ users:
 	}
 
 	alice := lock("alice", "/a/doc.txt")
-	require.NotEqual(t, alice, lock("bob", "/b/x.txt"))
+	bobToken := lock("bob", "/b/x.txt")
+	require.NotEqual(t, alice, bobToken)
 
 	code, _ := doRequest(t, "UNLOCK", srv.URL+"/b/x.txt", "bob", "bob", map[string]string{"Lock-Token": "<" + alice + ">"}, "")
+	require.Equal(t, http.StatusForbidden, code)
+
+	code, _ = doRequest(t, "UNLOCK", srv.URL+"/b/y.txt", "bob", "bob", map[string]string{"Lock-Token": "<" + bobToken + ">"}, "")
 	require.Equal(t, http.StatusConflict, code)
 
 	code, _ = doRequest(t, "LOCK", srv.URL+"/b/x.txt", "bob", "bob", map[string]string{"If": "(<" + alice + ">)"}, "")
