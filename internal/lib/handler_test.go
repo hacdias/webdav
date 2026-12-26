@@ -49,6 +49,8 @@ func makeTestHandler(t *testing.T, yamlConfig string) http.Handler {
 
 func makeTestServer(t *testing.T, yamlConfig string) *httptest.Server {
 	srv := httptest.NewServer(makeTestHandler(t, yamlConfig))
+	// Closing a server drops the idle connections of [http.DefaultTransport], which other tests share.
+	srv.Config.SetKeepAlivesEnabled(false)
 	t.Cleanup(srv.Close)
 	return srv
 }
