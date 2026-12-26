@@ -13,27 +13,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func writeConfig(t *testing.T, content, extension string) string {
+	file := filepath.Join(t.TempDir(), "config"+extension)
+	require.NoError(t, os.WriteFile(file, []byte(content), 0666))
+	return file
+}
+
 func writeAndParseConfig(t *testing.T, content, extension string) *Config {
-	tmpDir := t.TempDir()
-	tmpFile := filepath.Join(tmpDir, "config"+extension)
-
-	err := os.WriteFile(tmpFile, []byte(content), 0666)
+	cfg, err := ParseConfig(writeConfig(t, content, extension), nil)
 	require.NoError(t, err)
-
-	cfg, err := ParseConfig(tmpFile, nil)
-	require.NoError(t, err)
-
 	return cfg
 }
 
 func writeAndParseConfigWithError(t *testing.T, content, extension, error string) {
-	tmpDir := t.TempDir()
-	tmpFile := filepath.Join(tmpDir, "config"+extension)
-
-	err := os.WriteFile(tmpFile, []byte(content), 0666)
-	require.NoError(t, err)
-
-	_, err = ParseConfig(tmpFile, nil)
+	_, err := ParseConfig(writeConfig(t, content, extension), nil)
 	require.ErrorContains(t, err, error)
 }
 
@@ -695,9 +688,7 @@ func TestConfigDirectoryMustExist(t *testing.T) {
 	require.NoError(t, os.WriteFile(file, nil, 0666))
 
 	parse := func(content string) error {
-		config := filepath.Join(t.TempDir(), "config.yml")
-		require.NoError(t, os.WriteFile(config, []byte(content), 0666))
-		_, err := ParseConfig(config, nil)
+		_, err := ParseConfig(writeConfig(t, content, ".yml"), nil)
 		return err
 	}
 
@@ -743,10 +734,7 @@ func TestConfigUnknownKeys(t *testing.T) {
 	flags.Int("port", DefaultPort, "")
 	require.NoError(t, flags.Parse([]string{"--port", "8080"}))
 
-	tmpFile := filepath.Join(t.TempDir(), "config.yml")
-	require.NoError(t, os.WriteFile(tmpFile, nil, 0666))
-
-	cfg, err := ParseConfig(tmpFile, flags)
+	cfg, err := ParseConfig(writeConfig(t, "", ".yml"), flags)
 	require.NoError(t, err)
 	require.Equal(t, 8080, cfg.Port)
 }
