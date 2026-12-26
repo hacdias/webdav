@@ -95,18 +95,6 @@ func TestLockSystemRefreshReportsRequestPath(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, name, details.Root)
 	}
-
-	_, ok := trimDir("/database/a.txt", "/data")
-	require.False(t, ok)
-
-	name, ok := trimDir("/a.txt", "/")
-	require.True(t, ok)
-	require.Equal(t, "/a.txt", name)
-
-	// Upstream roots a Windows path the way it roots any other name.
-	name, ok = trimDir("/C:/data/a.txt", "C:/data")
-	require.True(t, ok)
-	require.Equal(t, "/a.txt", name)
 }
 
 func TestLockSystemFoldsNames(t *testing.T) {
@@ -128,7 +116,7 @@ func TestLockSystemFoldsNames(t *testing.T) {
 
 		details, err := locks.Refresh(now, token, time.Minute)
 		require.NoError(t, err)
-		require.Equal(t, "/doc.txt", details.Root)
+		require.Equal(t, "/Doc.txt", details.Root)
 
 		_, err = locks.Create(now, webdav.LockDetails{Root: "/caf\u00e9.txt", Duration: time.Minute, ZeroDepth: true})
 		require.NoError(t, err)
@@ -150,7 +138,7 @@ func TestLockSystemFoldsNames(t *testing.T) {
 
 		details, err := locks.Refresh(now, token, time.Minute)
 		require.NoError(t, err)
-		require.Equal(t, "/Docs/report.txt", details.Root)
+		require.Equal(t, "/Docs/Report.txt", details.Root)
 	})
 
 	// One user's root holds another's mount, which may be missing at startup.
@@ -238,4 +226,28 @@ func TestLockSystemConfirmsWrittenNames(t *testing.T) {
 
 	_, err = ls.Create(now, webdav.LockDetails{Root: "/readme.md", Duration: time.Minute, ZeroDepth: true})
 	require.NoError(t, err)
+}
+
+func TestLockSystemExpiredDescendantDoesNotBlockFolder(t *testing.T) {
+	t.Parallel()
+
+	store := newLockStore(webdav.NewMemLS())
+	locks := newLockSystem(store, t.TempDir(), "alice")
+	now := time.Now()
+
+	token, err := locks.Create(now, webdav.LockDetails{Root: "/d/f.txt", Duration: time.Second, ZeroDepth: true})
+	require.NoError(t, err)
+
+	d, err := locks.resolve("/d")
+	require.NoError(t, err)
+	require.True(t, store.lockedInside(now, d, nil))
+	require.False(t, store.lockedInside(now.Add(2*time.Second), d, nil))
+
+	raw, ok := store.verify("alice", token)
+	require.True(t, ok)
+	require.False(t, store.lockedInside(now, d, []webdav.Condition{{Token: raw}}))
+
+	_, err = locks.Refresh(now, token, time.Minute)
+	require.NoError(t, err)
+	require.True(t, store.lockedInside(now.Add(2*time.Second), d, nil))
 }

@@ -2362,9 +2362,104 @@ users:
 	require.Equal(t, http.StatusNoContent, code)
 }
 
-// TestServerLockNamesStayInsideDirectory covers lock names built from the path
-// as sent: dot segments locked a path above the user's directory, covering
-// other users, while the file written through them went unchecked.
+func TestServerFolderOperationsRespectDescendantLocks(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{
+		"d/f.txt":   []byte("locked"),
+		"src/a.txt": []byte("source"),
+	})
+
+	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
+	defer srv.Close()
+
+	lock := func(path, depth string) string {
+		t.Helper()
+		headers := map[string]string{"Content-Type": "application/xml"}
+		if depth != "" {
+			headers["Depth"] = depth
+		}
+		code, body := doRequest(t, "LOCK", srv.URL+path, "", "", headers, exclusiveWriteLock)
+		require.Equal(t, http.StatusOK, code)
+		_, token, _ := strings.Cut(body, "<D:locktoken><D:href>")
+		token, _, _ = strings.Cut(token, "</D:href>")
+		require.NotEmpty(t, token)
+		return token
+	}
+
+	childToken := lock("/d/f.txt", "0")
+
+	// DELETE and MOVE on the parent folder conflict with the child lock.
+	code, _ := doRequest(t, "DELETE", srv.URL+"/d", "", "", nil, "")
+	require.Equal(t, http.StatusLocked, code)
+	require.FileExists(t, filepath.Join(dir, "d", "f.txt"))
+
+	code, _ = doRequest(t, "MOVE", srv.URL+"/d", "", "", map[string]string{
+		"Destination": srv.URL + "/moved",
+		"Overwrite":   "T",
+	}, "")
+	require.Equal(t, http.StatusLocked, code)
+	require.FileExists(t, filepath.Join(dir, "d", "f.txt"))
+
+	// Overwriting a collection with a locked descendant via MOVE or COPY also conflicts.
+	code, _ = doRequest(t, "MOVE", srv.URL+"/src", "", "", map[string]string{
+		"Destination": srv.URL + "/d",
+		"Overwrite":   "T",
+	}, "")
+	require.Equal(t, http.StatusLocked, code)
+	require.FileExists(t, filepath.Join(dir, "d", "f.txt"))
+
+	code, _ = doRequest(t, "COPY", srv.URL+"/src", "", "", map[string]string{
+		"Destination": srv.URL + "/d",
+		"Overwrite":   "T",
+	}, "")
+	require.Equal(t, http.StatusLocked, code)
+	require.FileExists(t, filepath.Join(dir, "d", "f.txt"))
+
+	// Copying FROM a folder with a locked descendant to a fresh destination still works.
+	code, _ = doRequest(t, "COPY", srv.URL+"/d", "", "", map[string]string{
+		"Destination": srv.URL + "/copied",
+	}, "")
+	require.Equal(t, http.StatusCreated, code)
+
+	// Overwrite: F does not delete the destination collection, so upstream reports 412.
+	code, _ = doRequest(t, "COPY", srv.URL+"/src", "", "", map[string]string{
+		"Destination": srv.URL + "/d",
+		"Overwrite":   "F",
+	}, "")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+	require.FileExists(t, filepath.Join(dir, "d", "f.txt"))
+
+	// A Depth: 0 lock on the folder does not authorize deleting a locked descendant.
+	dirToken := lock("/d", "0")
+	code, _ = doRequest(t, "DELETE", srv.URL+"/d", "", "", map[string]string{
+		"If": "(<" + dirToken + ">)",
+	}, "")
+	require.Equal(t, http.StatusPreconditionFailed, code)
+	require.FileExists(t, filepath.Join(dir, "d", "f.txt"))
+
+	// Once the descendant lock is released, DELETE with the folder lock succeeds.
+	code, _ = doRequest(t, "UNLOCK", srv.URL+"/d/f.txt", "", "", map[string]string{
+		"Lock-Token": "<" + childToken + ">",
+	}, "")
+	require.Equal(t, http.StatusNoContent, code)
+
+	code, _ = doRequest(t, "DELETE", srv.URL+"/d", "", "", map[string]string{
+		"If": "(<" + dirToken + ">)",
+	}, "")
+	require.Equal(t, http.StatusNoContent, code)
+	require.NoDirExists(t, filepath.Join(dir, "d"))
+
+	// Moving a folder with its own Depth: infinity lock token succeeds.
+	srcToken := lock("/src", "infinity")
+	code, _ = doRequest(t, "MOVE", srv.URL+"/src", "", "", map[string]string{
+		"Destination": srv.URL + "/src-moved",
+		"If":          "(<" + srcToken + ">)",
+	}, "")
+	require.Equal(t, http.StatusCreated, code)
+	require.FileExists(t, filepath.Join(dir, "src-moved", "a.txt"))
+}
+
 func TestServerIfHeaderTagMustCoverTarget(t *testing.T) {
 	t.Parallel()
 
@@ -2563,6 +2658,9 @@ users:
 	require.Equal(t, http.StatusNoContent, code)
 }
 
+// TestServerLockNamesStayInsideDirectory covers lock names built from the path
+// as sent: dot segments locked a path above the user's directory, covering
+// other users, while the file written through them went unchecked.
 func TestServerLockNamesStayInsideDirectory(t *testing.T) {
 	t.Parallel()
 
@@ -3082,6 +3180,7 @@ func TestServerLockFoldsNames(t *testing.T) {
 		"Doc.txt":       []byte("doc"),
 		"caf\u00e9.txt": []byte("cafe"),
 		"readme.md":     []byte("readme"),
+		"Dir/f.txt":     []byte("nested"),
 	})
 
 	srv := makeTestServer(t, "directory: "+dir+"\npermissions: CRUD")
@@ -3108,12 +3207,12 @@ func TestServerLockFoldsNames(t *testing.T) {
 	code, _ = doRequest(t, "DELETE", srv.URL+"/DOC.TXT", "", "", nil, "")
 	require.Equal(t, http.StatusLocked, code)
 
-	// A refresh reports the folded name inside the directory.
+	// A refresh reports the name as locked.
 	code, body := doRequest(t, "LOCK", srv.URL+"/doc.txt", "", "", map[string]string{
 		"If": "(<" + docToken + ">)",
 	}, "")
 	require.Equal(t, http.StatusOK, code)
-	require.Contains(t, body, "<D:lockroot><D:href>/doc.txt</D:href></D:lockroot>")
+	require.Contains(t, body, "<D:lockroot><D:href>/Doc.txt</D:href></D:lockroot>")
 
 	code, _ = doRequest(t, "PUT", srv.URL+"/doc.txt", "", "", map[string]string{
 		"If": "(<" + docToken + ">)",
@@ -3134,4 +3233,9 @@ func TestServerLockFoldsNames(t *testing.T) {
 		"Destination": srv.URL + "/README.md",
 	}, "")
 	require.NotEqual(t, http.StatusLocked, code)
+
+	// A lock inside a folder blocks deleting it under another case.
+	_ = lock("/Dir/f.txt")
+	code, _ = doRequest(t, "DELETE", srv.URL+"/dir", "", "", nil, "")
+	require.Equal(t, http.StatusLocked, code)
 }
