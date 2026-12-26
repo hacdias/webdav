@@ -47,7 +47,9 @@ func makeTestServer(t *testing.T, yamlConfig string) *httptest.Server {
 	handler, err := NewHandler(cfg)
 	require.NoError(t, err)
 
-	return httptest.NewServer(handler)
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	return srv
 }
 
 func TestServerDefaults(t *testing.T) {
