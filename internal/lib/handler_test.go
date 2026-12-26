@@ -167,14 +167,8 @@ users:
     password: '{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C'
 `, dir, tc.prefix))
 
-			req, err := http.NewRequest(tc.method, srv.URL+tc.path, nil)
-			require.NoError(t, err)
-
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			defer func() { _ = resp.Body.Close() }()
-
-			require.Equal(t, tc.status, resp.StatusCode)
+			code, _ := doRequest(t, tc.method, srv.URL+tc.path, "", "", nil, "")
+			require.Equal(t, tc.status, code)
 		})
 	}
 }
@@ -1209,14 +1203,8 @@ directories:
 `, filepath.Join(root, "alpha"), filepath.Join(root, "beta")))
 
 	move := func(source, destination string) int {
-		req, err := http.NewRequest("MOVE", srv.URL+source, nil)
-		require.NoError(t, err)
-		req.Header.Set("Destination", destination)
-
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		return resp.StatusCode
+		code, _ := doRequest(t, "MOVE", srv.URL+source, "", "", map[string]string{"Destination": destination}, "")
+		return code
 	}
 
 	// Out of every mount, and into one.
@@ -1330,17 +1318,8 @@ func TestServerRulesDotSegments(t *testing.T) {
 	// would normalize the dot segments away before they reach the server.
 	do := func(t *testing.T, method, url string, header map[string]string) int {
 		t.Helper()
-
-		req, err := http.NewRequest(method, url, nil)
-		require.NoError(t, err)
-		for k, v := range header {
-			req.Header.Set(k, v)
-		}
-
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		return resp.StatusCode
+		code, _ := doRequest(t, method, url, "", "", header, "")
+		return code
 	}
 
 	makeServer := func(t *testing.T) (*httptest.Server, string) {
@@ -1461,17 +1440,8 @@ func TestServerRulesWindowsAliases(t *testing.T) {
 
 	do := func(t *testing.T, method, url string, header map[string]string) int {
 		t.Helper()
-
-		req, err := http.NewRequest(method, url, nil)
-		require.NoError(t, err)
-		for k, v := range header {
-			req.Header.Set(k, v)
-		}
-
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		return resp.StatusCode
+		code, _ := doRequest(t, method, url, "", "", header, "")
+		return code
 	}
 
 	dir := makeTestDirectory(t, map[string][]byte{
@@ -1520,15 +1490,8 @@ func TestServerRulesBareCollection(t *testing.T) {
 
 	do := func(t *testing.T, method, url string) int {
 		t.Helper()
-
-		req, err := http.NewRequest(method, url, nil)
-		require.NoError(t, err)
-		req.Header.Set("Depth", "1")
-
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		return resp.StatusCode
+		code, _ := doRequest(t, method, url, "", "", map[string]string{"Depth": "1"}, "")
+		return code
 	}
 
 	dir := makeTestDirectory(t, map[string][]byte{
@@ -2926,27 +2889,19 @@ rules:
 		"bare path": "/secret/moved.txt",
 		"dot":       srv.URL + "/public/%2e%2e/secret/moved.txt",
 	} {
-		req, err := http.NewRequest("MOVE", srv.URL+"/public/a.txt", nil)
-		require.NoError(t, err)
-		req.Header.Set("Destination", destination)
-		req.Header.Set("Overwrite", "T")
-
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		require.Equal(t, http.StatusForbidden, resp.StatusCode, name)
+		code, _ := doRequest(t, "MOVE", srv.URL+"/public/a.txt", "", "", map[string]string{
+			"Destination": destination,
+			"Overwrite":   "T",
+		}, "")
+		require.Equal(t, http.StatusForbidden, code, name)
 	}
 
 	// A destination outside any rule must still work.
-	req, err := http.NewRequest("MOVE", srv.URL+"/public/b.txt", nil)
-	require.NoError(t, err)
-	req.Header.Set("Destination", srv.URL+"/public/moved.txt")
-	req.Header.Set("Overwrite", "T")
-
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	require.NoError(t, resp.Body.Close())
-	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	code, _ := doRequest(t, "MOVE", srv.URL+"/public/b.txt", "", "", map[string]string{
+		"Destination": srv.URL + "/public/moved.txt",
+		"Overwrite":   "T",
+	}, "")
+	require.Equal(t, http.StatusCreated, code)
 }
 
 func TestServerListingEnabled(t *testing.T) {
