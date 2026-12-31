@@ -855,6 +855,8 @@ directories:
 	require.ErrorContains(t, client.Remove("/c"), "405")
 	require.Error(t, client.Write("/c", []byte("blocked"), 0666))
 	require.ErrorContains(t, client.Rename("/d", "/c/d", false), "403")
+	require.ErrorContains(t, client.Rename("/d", "/c/public", true), "403")
+	require.FileExists(t, filepath.Join(dirC, "public", "access", "ok.txt"))
 }
 
 func TestServerMultiDirectoriesRules(t *testing.T) {
