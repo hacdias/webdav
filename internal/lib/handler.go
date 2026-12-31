@@ -396,11 +396,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Upstream removes an existing destination first, and copies a folder into
 	// itself without end, so the destination must not be the source, hold it or
 	// sit inside it. Names differing only in case can be one entry on a
-	// case-insensitive disk.
+	// case-insensitive disk. A mount cannot be moved, which [multiDir.Rename]
+	// reports only after that removal.
 	if (r.Method == "MOVE" || r.Method == "COPY") && req.destination != "" {
 		if r.Method == "MOVE" && user.sameEntry(req.path, req.destination) {
 			handler.FileSystem = renameFS{FileSystem: handler.FileSystem, dst: req.destination}
-		} else if user.overlaps(req.path, req.destination) {
+		} else if user.overlaps(req.path, req.destination) || (r.Method == "MOVE" && user.mountRoot(req.path)) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -617,6 +618,12 @@ func (p UserPermissions) backingPath(name string) (string, bool) {
 		return "", false
 	}
 	return mount.filePath(rest), true
+}
+
+// mountRoot reports whether the request path name is a mount itself.
+func (p UserPermissions) mountRoot(name string) bool {
+	_, rest, err := multiDir{mounts: p.Directories}.resolve(name)
+	return p.useDirectories && err == nil && rest == "/"
 }
 
 // renameFS answers a MOVE's destination as missing, so [webdav.Handler]
