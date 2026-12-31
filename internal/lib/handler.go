@@ -598,6 +598,11 @@ func (p UserPermissions) sameEntry(a, b string) bool {
 // overlaps reports whether the request paths a and b are one entry on disk, or
 // one holds the other. Disk paths are compared, as a mount may sit inside another.
 func (p UserPermissions) overlaps(a, b string) bool {
+	// The virtual root has no backing path, and holds every mount.
+	if p.useDirectories && (cleanName(a) == "/" || cleanName(b) == "/") {
+		return true
+	}
+
 	pa, okA := p.backingPath(a)
 	pb, okB := p.backingPath(b)
 	if p.caseInsensitive {
