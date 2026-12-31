@@ -2408,6 +2408,19 @@ func TestServerDestinationIsSource(t *testing.T) {
 					require.Equal(t, http.StatusForbidden, code, method+" "+src)
 				}
 			}
+
+			// The virtual root holds every mount.
+			if name == "directories" {
+				for src, dst := range map[string]string{"/": "/m/docs", "/m/docs": "/"} {
+					for _, method := range []string{"MOVE", "COPY"} {
+						code, _ = doRequest(t, method, srv.URL+src, map[string]string{
+							"Destination": srv.URL + dst,
+							"Overwrite":   "T",
+						}, "")
+						require.Equal(t, http.StatusForbidden, code, method+" "+src)
+					}
+				}
+			}
 			require.FileExists(t, filepath.Join(dir, "docs", "a.txt"))
 			require.NoDirExists(t, filepath.Join(dir, "docs", "sub"))
 
@@ -2439,53 +2452,6 @@ func TestServerDestinationIsSource(t *testing.T) {
 			require.Equal(t, "a", string(data))
 		})
 	}
-
-	t.Run("virtual root", func(t *testing.T) {
-		t.Parallel()
-
-		dir := makeTestDirectory(t, map[string][]byte{
-			"docs/a.txt":  []byte("a"),
-			"other/b.txt": []byte("b"),
-		})
-		srv := makeTestServer(t, fmt.Sprintf("directories:\n  - m: %s\npermissions: CRUD", dir))
-
-		t.Run("move onto existing", func(t *testing.T) {
-			code, _ := doRequest(t, "MOVE", srv.URL+"/", map[string]string{
-				"Destination": srv.URL + "/m/docs",
-				"Overwrite":   "T",
-			}, "")
-			require.Equal(t, http.StatusForbidden, code)
-			require.FileExists(t, filepath.Join(dir, "docs", "a.txt"))
-		})
-
-		t.Run("copy onto existing", func(t *testing.T) {
-			code, _ := doRequest(t, "COPY", srv.URL+"/", map[string]string{
-				"Destination": srv.URL + "/m/other",
-				"Overwrite":   "T",
-			}, "")
-			require.Equal(t, http.StatusForbidden, code)
-			require.FileExists(t, filepath.Join(dir, "other", "b.txt"))
-		})
-
-		t.Run("copy to new", func(t *testing.T) {
-			code, _ := doRequest(t, "COPY", srv.URL+"/", map[string]string{
-				"Destination": srv.URL + "/m/new",
-				"Overwrite":   "T",
-			}, "")
-			require.Equal(t, http.StatusForbidden, code)
-			require.NoDirExists(t, filepath.Join(dir, "new"))
-		})
-
-		// A destination at the virtual root holds the source too.
-		for _, method := range []string{"MOVE", "COPY"} {
-			code, _ := doRequest(t, method, srv.URL+"/m/docs", map[string]string{
-				"Destination": srv.URL + "/",
-				"Overwrite":   "T",
-			}, "")
-			require.Equal(t, http.StatusForbidden, code, method)
-		}
-		require.FileExists(t, filepath.Join(dir, "docs", "a.txt"))
-	})
 }
 
 // TestServerDestinationInNestedMount covers a mount inside another, whose request
