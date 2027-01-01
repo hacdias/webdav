@@ -283,6 +283,12 @@ users:
 # the username using basic authentication, and then disable webdav's password
 # check using the option:
 # no_password: true
+#
+# With users configured and no_password: true (e.g. behind an auth proxy),
+# an authenticated user who is not listed is refused by default.
+# allow_unknown_users: true serves them with the directory and permissions set
+# at the top level, while listed users keep their own.
+# allow_unknown_users: false
 ```
 
 ### Rules

@@ -28,13 +28,14 @@ type handlerUser struct {
 }
 
 type Handler struct {
-	noPassword  bool
-	noSniff     bool
-	behindProxy bool
-	hsts        string
-	listing     Listing
-	user        *handlerUser
-	users       map[string]*handlerUser
+	noPassword        bool
+	allowUnknownUsers bool
+	noSniff           bool
+	behindProxy       bool
+	hsts              string
+	listing           Listing
+	user              *handlerUser
+	users             map[string]*handlerUser
 	// decoyHash is checked for unknown users, so they take as long to refuse as known ones.
 	decoyHash []byte
 }
@@ -48,11 +49,12 @@ func NewHandler(c *Config) (http.Handler, error) {
 	}
 
 	h := &Handler{
-		noPassword:  c.NoPassword,
-		noSniff:     c.NoSniff,
-		behindProxy: c.BehindProxy,
-		hsts:        c.HSTS,
-		listing:     c.Listing,
+		noPassword:        c.NoPassword,
+		allowUnknownUsers: c.AllowUnknownUsers,
+		noSniff:           c.NoSniff,
+		behindProxy:       c.BehindProxy,
+		hsts:              c.HSTS,
+		listing:           c.Listing,
 		user:        newHandlerUser(User{UserPermissions: c.UserPermissions}, c, ls, logFunc),
 		users:       map[string]*handlerUser{},
 	}
@@ -175,14 +177,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		user, ok = h.users[username]
 		if !ok {
-			if h.decoyHash != nil {
-				_ = bcrypt.CompareHashAndPassword(h.decoyHash, []byte(password))
-			}
+			// A listed user keeps their own directory and permissions. Anyone
+			// else who authenticated gets the top-level defaults, when asked.
+			// The copy is per request, so one guest's name does not replace another's.
+			if h.allowUnknownUsers && h.noPassword {
+				guest := *h.user
+				guest.Username = username
+				user = &guest
+			} else {
+				if h.decoyHash != nil {
+					_ = bcrypt.CompareHashAndPassword(h.decoyHash, []byte(password))
+				}
 
-			// Log invalid username
-			lZap.Info("invalid username", zap.String("username", username))
-			http.Error(w, "Not authorized", http.StatusUnauthorized)
-			return
+				// Log invalid username
+				lZap.Info("invalid username", zap.String("username", username))
+				http.Error(w, "Not authorized", http.StatusUnauthorized)
+				return
+			}
 		}
 
 		if !h.noPassword && !user.checkPassword(password) {

@@ -40,7 +40,10 @@ type Config struct {
 	Prefix          string
 	NoSniff         bool `mapstructure:"no_sniff"`
 	NoPassword      bool `mapstructure:"no_password"`
-	BehindProxy     bool `mapstructure:"behind_proxy"`
+	// AllowUnknownUsers serves an authenticated user who is not listed in users
+	// with the top-level directory and permissions when no_password is true.
+	AllowUnknownUsers bool `mapstructure:"allow_unknown_users"`
+	BehindProxy       bool `mapstructure:"behind_proxy"`
 	HSTS            string
 	Log             Log
 	CORS            CORS
