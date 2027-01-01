@@ -654,6 +654,91 @@ users:
 	})
 }
 
+func TestAllowUnknownUsers(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{
+		"shared.txt": []byte("shared"),
+	})
+	special := makeTestDirectory(t, map[string][]byte{
+		"special.txt": []byte("special"),
+	})
+
+	srv := makeTestServer(t, fmt.Sprintf(`
+directory: %s
+permissions: R
+no_password: true
+allow_unknown_users: true
+
+users:
+  - username: special
+    password: ""
+    directory: %s
+    permissions: CRUD
+`, dir, special))
+
+	t.Run("Listed User Keeps Own Directory", func(t *testing.T) {
+		t.Parallel()
+
+		client := gowebdav.NewClient(srv.URL, "special", "")
+		files, err := client.ReadDir("/")
+		require.NoError(t, err)
+		require.Len(t, files, 1)
+		require.Equal(t, "special.txt", files[0].Name())
+	})
+
+	t.Run("Unknown User Gets Top Level Defaults", func(t *testing.T) {
+		t.Parallel()
+
+		client := gowebdav.NewClient(srv.URL, "guest", "")
+		files, err := client.ReadDir("/")
+		require.NoError(t, err)
+		require.Len(t, files, 1)
+		require.Equal(t, "shared.txt", files[0].Name())
+
+		err = client.Write("created.txt", []byte("no"), 0644)
+		require.ErrorContains(t, err, "403")
+	})
+}
+
+func TestAllowUnknownUsersRequiresNoPassword(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{"shared.txt": []byte("shared")})
+	srv := makeTestServer(t, fmt.Sprintf(`
+directory: %s
+permissions: R
+allow_unknown_users: true
+
+users:
+  - username: special
+    password: '{bcrypt}$2a$04$np7ILlaXzISo/C0I.XFGr.HhSwn67Fc5KhRpnPv3.CVOVB.HNJY7C'
+`, dir))
+
+	client := gowebdav.NewClient(srv.URL, "guest", "basic")
+	_, err := client.ReadDir("/")
+	require.ErrorContains(t, err, "401")
+}
+
+func TestAllowUnknownUsersDisabled(t *testing.T) {
+	t.Parallel()
+
+	dir := makeTestDirectory(t, map[string][]byte{"shared.txt": []byte("shared")})
+	srv := makeTestServer(t, fmt.Sprintf(`
+directory: %s
+permissions: R
+no_password: true
+
+users:
+  - username: special
+    password: ""
+`, dir))
+
+	client := gowebdav.NewClient(srv.URL, "guest", "")
+	_, err := client.ReadDir("/")
+	require.ErrorContains(t, err, "401")
+}
+
 func TestServerRulesRestrictive(t *testing.T) {
 	t.Parallel()
 
